@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use service_console::{
     manager::ServiceManager,
     models::{ServiceDefinition, ServiceState},
+    preferences::UiPreferencesStore,
     server::{start_controller, start_controller_with_update_exit},
 };
 use tempfile::tempdir;
@@ -860,6 +861,11 @@ async fn app_quit_endpoint_triggers_desktop_exit_callback_and_rejects_headless_m
     let static_dir = directory.path().join("static");
     fs::create_dir_all(&static_dir).unwrap();
     fs::write(static_dir.join("index.html"), "<html></html>").unwrap();
+    fs::write(
+        static_dir.join("quit-confirm.html"),
+        "<html data-theme-preference=\"system\">__SERVICE_CONSOLE_THEME__</html>",
+    )
+    .unwrap();
 
     // Standalone controller without a desktop exit callback rejects /api/app/quit.
     let headless_manager = ServiceManager::new(directory.path()).unwrap();
@@ -883,10 +889,15 @@ async fn app_quit_endpoint_triggers_desktop_exit_callback_and_rejects_headless_m
     headless_manager.shutdown().await;
     headless.shutdown().await;
 
-    // Desktop-attached controller invokes the clean exit callback.
+    // Desktop-attached controller serves themed /quit-confirm and handles cancel & quit callbacks.
     let exited = Arc::new(AtomicBool::new(false));
     let exited_flag = Arc::clone(&exited);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let cancelled_flag = Arc::clone(&cancelled);
     let desktop_manager = ServiceManager::new(directory.path()).unwrap();
+    UiPreferencesStore::new(directory.path())
+        .save_theme("dark")
+        .unwrap();
     let desktop = start_controller_with_update_exit(
         desktop_manager.clone(),
         IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -899,6 +910,35 @@ async fn app_quit_endpoint_triggers_desktop_exit_callback_and_rejects_headless_m
     )
     .await
     .unwrap();
+    desktop.set_quit_cancel_handler(Arc::new(move || {
+        cancelled_flag.store(true, Ordering::SeqCst);
+    }));
+
+    let html = client
+        .get(format!("{}quit-confirm", desktop.base_url()))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(html.contains("data-theme-preference=\"dark\""));
+
+    let cancel_payload: Value = client
+        .post(format!("{}api/app/quit-cancel", desktop.base_url()))
+        .bearer_auth("quit-token")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(cancel_payload["cancelled"], true);
+    assert!(cancelled.load(Ordering::SeqCst));
 
     let payload: Value = client
         .post(format!("{}api/app/quit", desktop.base_url()))
