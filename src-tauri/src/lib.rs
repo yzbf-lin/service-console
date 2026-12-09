@@ -85,7 +85,7 @@ fn focus_quit_confirm_window(window: &tauri::WebviewWindow) {
     #[cfg(windows)]
     if let Ok(hwnd) = window.hwnd() {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            HWND_TOPMOST, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos,
+            HWND_TOPMOST, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos,
         };
         unsafe {
             SetWindowPos(
@@ -95,7 +95,7 @@ fn focus_quit_confirm_window(window: &tauri::WebviewWindow) {
                 0,
                 0,
                 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER,
             );
         }
     }
@@ -241,7 +241,7 @@ fn request_desktop_exit_with_code(handle: tauri::AppHandle, exit_code: i32) {
         let _ = ui_handle.remove_tray_by_id(TRAY_ICON_ID);
         let windows: Vec<_> = ui_handle.webview_windows().into_values().collect();
         for window in &windows {
-            let _ = window.hide();
+            island::hide_island_window(window);
         }
         for window in windows {
             let _ = window.destroy();

@@ -596,7 +596,7 @@ pub fn spawn_desktop_island_controller(
                     } else {
                         hub.set_desktop_island_visible(false);
                         if let Some(island) = handle.get_webview_window(ISLAND_WINDOW_LABEL) {
-                            let _ = island.hide();
+                            hide_island_window(&island);
                         }
                         // Strict mutual exclusion: exiting Island always restores desktop main window.
                         restore_main_window(&handle);
@@ -670,7 +670,7 @@ pub fn spawn_desktop_island_controller(
                 } => {
                     hub.set_desktop_island_visible(false);
                     if let Some(island) = handle.get_webview_window(ISLAND_WINDOW_LABEL) {
-                        let _ = island.hide();
+                        hide_island_window(&island);
                     }
                     restore_main_window(&handle);
                 }
@@ -679,9 +679,27 @@ pub fn spawn_desktop_island_controller(
     });
 }
 
+pub fn hide_island_window(window: &WebviewWindow) {
+    let _ = window.hide();
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+        unsafe {
+            ShowWindow(hwnd.0, SW_HIDE);
+        }
+    }
+}
+
 fn hide_main_window(handle: &AppHandle) {
     if let Some(main) = handle.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = main.hide();
+        #[cfg(windows)]
+        if let Ok(hwnd) = main.hwnd() {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+            unsafe {
+                ShowWindow(hwnd.0, SW_HIDE);
+            }
+        }
     }
 }
 
@@ -782,14 +800,10 @@ struct WindowBounds {
 #[cfg(windows)]
 fn apply_atomic_bounds(window: &WebviewWindow, bounds: WindowBounds, show: bool) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SetWindowPos,
+        HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SetWindowPos,
     };
 
     if let Ok(hwnd) = window.hwnd() {
-        let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-        if show {
-            flags |= SWP_SHOWWINDOW;
-        }
         unsafe {
             SetWindowPos(
                 hwnd.0,
@@ -798,8 +812,14 @@ fn apply_atomic_bounds(window: &WebviewWindow, bounds: WindowBounds, show: bool)
                 bounds.y,
                 bounds.phys_w as i32,
                 bounds.phys_h as i32,
-                flags,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER,
             );
+        }
+        // Always reveal through Tauri so tao's cached WindowFlags::VISIBLE stays in sync
+        // with Win32 WS_VISIBLE (otherwise subsequent window.hide() calls become no-ops).
+        if show {
+            let _ = window.show();
+            raise_island_topmost(window);
         }
         return;
     }
@@ -1017,7 +1037,7 @@ async fn ensure_island_window(
             }
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
-                let _ = event_window.hide();
+                hide_island_window(&event_window);
                 restore_main_window(&event_handle);
                 let close_hub = Arc::clone(&event_hub);
                 tauri::async_runtime::spawn(async move {
