@@ -166,6 +166,13 @@ pub async fn launch_helper(
     working_dir: &Path,
 ) -> AppResult<()> {
     fs::create_dir_all(working_dir)?;
+    let working_dir = fs::canonicalize(working_dir)?;
+    if working_dir.starts_with(fs::canonicalize(&installed.root)?) {
+        return Err(AppError::conflict(
+            "The update directory must be outside the application installation",
+        ));
+    }
+    let source = std::path::absolute(&prepared.root)?;
     let extension = if cfg!(windows) { ".exe" } else { "" };
     let helper = working_dir.join(format!("service-console-update-helper{extension}"));
     fs::copy(std::env::current_exe()?, &helper)?;
@@ -192,13 +199,15 @@ pub async fn launch_helper(
         .open(&log_file)?;
     let mut command = Command::new(helper);
     command
+        // An inherited working directory can keep the Windows installation locked.
+        .current_dir(&working_dir)
         .arg("--update-helper")
         .arg("--process-id")
         .arg(std::process::id().to_string())
         .arg("--process-start-time")
         .arg(process_start_time.to_string())
         .arg("--source")
-        .arg(&prepared.root)
+        .arg(&source)
         .arg("--target")
         .arg(&installed.root)
         .arg("--launch-relative")
