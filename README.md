@@ -43,6 +43,9 @@ requiring Docker or another container runtime.
   and runtime details panes.
 - Create persistent service groups, drag services between them, and start or stop every group member
   with one action.
+- Switch into an edge-docked Dynamic Island floating mode with hover-to-expand grouped service
+  controls, automatic crash alerts with quick restart, and drag-to-snap docking across all four
+  screen edges.
 - Track PID, uptime, exit code, restart count, CPU, and memory.
 - Capture stdout and stderr in independent persistent logs and bounded live buffers.
 - Reap processes started by Service Console on window close, catchable termination signals, or
@@ -66,8 +69,21 @@ requiring Docker or another container runtime.
 
 ## Feature tour
 
-The screenshots below use isolated, anonymized demo processes. No personal service definitions,
-credentials, or production logs are included.
+The screenshots and demo below use isolated, anonymized demo processes. No personal service
+definitions, credentials, or production logs are included.
+
+### Dynamic Island mode
+
+<p align="center">
+  <img src="docs/assets/screenshots/dynamic-island.gif" width="100%" alt="Service Console Dynamic Island mode demo">
+</p>
+
+Switch from the topbar into a floating Dynamic Island pill docked flush against any screen edge
+(top, right, bottom, or left). Hover to expand grouped services with live metrics and one-click
+start, stop, or restart controls; the collapsed pill displays compact status dots and automatically
+pops out an alert bar with quick restart whenever a service fails unexpectedly. Drag to snap to
+another edge — left and right edges collapse into a vertical edge capsule — or return to the main
+console in one click.
 
 ### Create a service from a running process
 
