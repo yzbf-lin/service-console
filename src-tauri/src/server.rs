@@ -30,16 +30,20 @@ use tower_http::services::ServeDir;
 
 use crate::{
     error::{ApiFailureDetail, AppError, AppResult},
+    island::IslandHub,
     jenkins::{JenkinsInstanceInput, JenkinsService},
     manager::ServiceManager,
     mcp_integration::McpIntegration,
     models::ServiceDefinition,
-    preferences::UiPreferencesStore,
+    preferences::{IslandPreferencesPatch, UiPreferencesStore},
     runtime_log, system,
     update::UpdateManager,
 };
 
 const CONTROLLER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+
+type DesktopCallback = Arc<dyn Fn() + Send + Sync>;
+type QuitCancelSlot = Arc<std::sync::RwLock<Option<DesktopCallback>>>;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -48,10 +52,12 @@ pub struct AppState {
     pub static_dir: PathBuf,
     pub preferences: UiPreferencesStore,
     pub theme_changes: watch::Sender<String>,
+    pub island: Arc<IslandHub>,
     pub jenkins: Arc<JenkinsService>,
     pub mcp: Arc<McpIntegration>,
     pub update: Arc<UpdateManager>,
-    pub update_exit: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub update_exit: Option<DesktopCallback>,
+    pub quit_cancel: QuitCancelSlot,
     pub diagnostics: Arc<runtime_log::DiagnosticLimiter>,
 }
 
@@ -79,6 +85,38 @@ struct ServiceGroupRequest {
 #[derive(Debug, Deserialize)]
 struct GroupCreateRequest {
     name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct GroupRestartQuery {
+    #[serde(default)]
+    active_only: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct IslandModeRequest {
+    active: bool,
+    #[serde(default = "default_restore_main")]
+    restore_main: bool,
+}
+
+fn default_restore_main() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
+struct IslandLayoutRequest {
+    expanded: bool,
+    width: f64,
+    height: f64,
+}
+
+#[derive(Debug, Deserialize)]
+struct IslandOpenMainRequest {
+    #[serde(default)]
+    service: Option<String>,
+    #[serde(default)]
+    keep_island: bool,
 }
 
 fn default_stop_timeout() -> f64 {
@@ -145,6 +183,8 @@ struct ThemeRequest {
 #[derive(Debug, Deserialize)]
 struct WsQuery {
     token: Option<String>,
+    #[serde(default)]
+    events: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -194,6 +234,8 @@ pub struct Controller {
     shutdown: Option<oneshot::Sender<()>>,
     task: tokio::task::JoinHandle<()>,
     update: Arc<UpdateManager>,
+    island: Arc<IslandHub>,
+    quit_cancel: QuitCancelSlot,
     shutdown_timeout: Duration,
     theme_changes: watch::Receiver<String>,
 }
@@ -205,6 +247,16 @@ impl Controller {
 
     pub fn subscribe_theme(&self) -> watch::Receiver<String> {
         self.theme_changes.clone()
+    }
+
+    pub fn island(&self) -> Arc<IslandHub> {
+        Arc::clone(&self.island)
+    }
+
+    pub fn set_quit_cancel_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
+        if let Ok(mut guard) = self.quit_cancel.write() {
+            *guard = Some(handler);
+        }
     }
 
     pub fn request_shutdown(&self) {
@@ -264,10 +316,15 @@ pub async fn start_controller_with_update_exit(
     let update = UpdateManager::new(manager.data_dir(), public_key);
     let controller_update = Arc::clone(&update);
     let preferences = UiPreferencesStore::new(manager.data_dir());
+    let island = IslandHub::new(preferences.clone());
+    let controller_island = Arc::clone(&island);
+    let quit_cancel = Arc::new(std::sync::RwLock::new(None));
+    let controller_quit_cancel = Arc::clone(&quit_cancel);
     let (theme_sender, theme_changes) = watch::channel(preferences.load_theme());
     let state = AppState {
         preferences,
         theme_changes: theme_sender,
+        island,
         manager,
         token,
         static_dir,
@@ -275,6 +332,7 @@ pub async fn start_controller_with_update_exit(
         mcp,
         update,
         update_exit,
+        quit_cancel,
         diagnostics: Arc::default(),
     };
     let app = router(state);
@@ -297,6 +355,8 @@ pub async fn start_controller_with_update_exit(
         shutdown: Some(shutdown_tx),
         task,
         update: controller_update,
+        island: controller_island,
+        quit_cancel: controller_quit_cancel,
         shutdown_timeout: CONTROLLER_SHUTDOWN_TIMEOUT,
         theme_changes,
     })
@@ -314,7 +374,15 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/health", get(health))
         .route("/app-logs", get(app_logs).post(record_client_diagnostic))
+        .route("/app/quit", post(quit_app))
+        .route("/app/quit-cancel", post(cancel_quit_app))
         .route("/ui-preferences", put(update_preferences))
+        .route("/island", get(get_island))
+        .route("/island/preferences", put(update_island_preferences))
+        .route("/island/mode", post(set_island_mode))
+        .route("/island/layout", post(set_island_layout))
+        .route("/island/drag", post(start_island_drag))
+        .route("/island/open-main", post(open_main_from_island))
         .route("/app-update", get(update_status))
         .route("/app-update/check", post(check_update))
         .route("/app-update/download", post(download_update))
@@ -375,6 +443,10 @@ pub fn router(state: AppState) -> Router {
         .route("/service-groups/{name}/start", post(start_service_group))
         .route("/service-groups/{name}/stop", post(stop_service_group))
         .route(
+            "/service-groups/{name}/restart",
+            post(restart_service_group),
+        )
+        .route(
             "/services/{name}",
             put(update_service).delete(delete_service),
         )
@@ -398,6 +470,10 @@ pub fn router(state: AppState) -> Router {
         .nest("/api", api)
         .route("/ws/events", get(websocket_events))
         .route("/", get(index))
+        .route("/island", get(island_index))
+        .route("/island/", get(island_index))
+        .route("/quit-confirm", get(quit_confirm_index))
+        .route("/quit-confirm/", get(quit_confirm_index))
         .nest_service("/static", static_service.clone())
         .fallback_service(static_service)
         .with_state(state)
@@ -500,6 +576,7 @@ async fn log_api_operation(
     let operation = method != axum::http::Method::GET
         && method != axum::http::Method::HEAD
         && !route.ends_with("/job/parameters")
+        && !route.ends_with("/island/layout")
         && !diagnostic_route;
     let started = Instant::now();
     if operation {
@@ -540,10 +617,11 @@ async fn log_api_operation(
     response
 }
 
-async fn index(
-    State(state): State<AppState>,
+async fn render_html_file(
+    state: &AppState,
+    path: PathBuf,
 ) -> AppResult<([(&'static str, &'static str); 1], Html<String>)> {
-    let mut html = tokio::fs::read_to_string(state.static_dir.join("index.html")).await?;
+    let mut html = tokio::fs::read_to_string(path).await?;
     let theme = state.preferences.load_theme();
     html = html.replace("__SERVICE_CONSOLE_THEME__", &theme);
     html = html.replace(
@@ -560,6 +638,42 @@ async fn index(
     Ok(([("cache-control", "no-store")], Html(html)))
 }
 
+async fn index(
+    State(state): State<AppState>,
+) -> AppResult<([(&'static str, &'static str); 1], Html<String>)> {
+    render_html_file(&state, state.static_dir.join("index.html")).await
+}
+
+async fn island_index(
+    State(state): State<AppState>,
+) -> AppResult<([(&'static str, &'static str); 1], Html<String>)> {
+    let direct = state.static_dir.join("island.html");
+    let nested = state.static_dir.join("island").join("index.html");
+    let target = if direct.is_file() {
+        direct
+    } else if nested.is_file() {
+        nested
+    } else {
+        state.static_dir.join("index.html")
+    };
+    render_html_file(&state, target).await
+}
+
+async fn quit_confirm_index(
+    State(state): State<AppState>,
+) -> AppResult<([(&'static str, &'static str); 1], Html<String>)> {
+    let direct = state.static_dir.join("quit-confirm.html");
+    let nested = state.static_dir.join("quit-confirm").join("index.html");
+    let target = if direct.is_file() {
+        direct
+    } else if nested.is_file() {
+        nested
+    } else {
+        state.static_dir.join("index.html")
+    };
+    render_html_file(&state, target).await
+}
+
 async fn update_preferences(
     State(state): State<AppState>,
     Json(body): Json<ThemeRequest>,
@@ -567,6 +681,75 @@ async fn update_preferences(
     state.preferences.save_theme(&body.theme)?;
     state.theme_changes.send_replace(body.theme.clone());
     Ok(Json(json!({"theme": body.theme})))
+}
+
+async fn get_island(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({"island": state.island.snapshot().await}))
+}
+
+async fn update_island_preferences(
+    State(state): State<AppState>,
+    Json(body): Json<IslandPreferencesPatch>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(
+        json!({"island": state.island.update_preferences(body).await?}),
+    ))
+}
+
+async fn set_island_mode(
+    State(state): State<AppState>,
+    Json(body): Json<IslandModeRequest>,
+) -> Json<Value> {
+    Json(json!({
+        "island": state.island.set_mode(body.active, body.restore_main).await
+    }))
+}
+
+async fn set_island_layout(
+    State(state): State<AppState>,
+    Json(body): Json<IslandLayoutRequest>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(json!({
+        "island": state.island.set_layout(body.expanded, body.width, body.height).await?
+    })))
+}
+
+async fn start_island_drag(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({"island": state.island.start_drag().await}))
+}
+
+async fn open_main_from_island(
+    State(state): State<AppState>,
+    Json(body): Json<IslandOpenMainRequest>,
+) -> Json<Value> {
+    Json(json!({
+        "island": state.island.open_main(body.service, body.keep_island).await
+    }))
+}
+
+async fn quit_app(State(state): State<AppState>) -> AppResult<Json<Value>> {
+    let Some(exit) = state.update_exit.clone() else {
+        return Err(AppError::conflict(
+            "desktop application quit is only available in desktop mode",
+        ));
+    };
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        exit();
+    });
+    Ok(Json(json!({"quitting": true})))
+}
+
+async fn cancel_quit_app(State(state): State<AppState>) -> Json<Value> {
+    let handler = state
+        .quit_cancel
+        .read()
+        .ok()
+        .and_then(|guard| guard.clone());
+    if let Some(dismiss) = handler {
+        dismiss();
+    }
+    Json(json!({"cancelled": true}))
 }
 
 async fn update_status(State(state): State<AppState>) -> Json<Value> {
@@ -843,6 +1026,16 @@ async fn stop_service_group(
     ))
 }
 
+async fn restart_service_group(
+    State(state): State<AppState>,
+    AxumPath(name): AxumPath<String>,
+    Query(query): Query<GroupRestartQuery>,
+) -> AppResult<Json<Value>> {
+    Ok(Json(
+        json!({"result": state.manager.restart_group(&name, query.active_only).await?}),
+    ))
+}
+
 async fn add_service(
     State(state): State<AppState>,
     Json(body): Json<ServiceDefinition>,
@@ -1009,12 +1202,18 @@ async fn websocket_events(
             })
             .into_response();
     }
+    let include_logs = !matches!(query.events.as_deref(), Some("status"));
     upgrade
-        .on_upgrade(move |socket| handle_socket(socket, state.manager))
+        .on_upgrade(move |socket| handle_socket(socket, state.manager, state.island, include_logs))
         .into_response()
 }
 
-async fn handle_socket(socket: WebSocket, manager: Arc<ServiceManager>) {
+async fn handle_socket(
+    socket: WebSocket,
+    manager: Arc<ServiceManager>,
+    island: Arc<IslandHub>,
+    include_logs: bool,
+) {
     let (mut sender, mut receiver) = socket.split();
     for service in manager.list_services().await {
         if sender
@@ -1030,6 +1229,7 @@ async fn handle_socket(socket: WebSocket, manager: Arc<ServiceManager>) {
         }
     }
     let mut events = manager.subscribe();
+    let mut island_events = island.subscribe();
     loop {
         tokio::select! {
             received = receiver.next() => {
@@ -1041,6 +1241,18 @@ async fn handle_socket(socket: WebSocket, manager: Arc<ServiceManager>) {
             }
             event = events.recv() => {
                 match event {
+                    Ok(event) => {
+                        if !include_logs && event.get("type").and_then(Value::as_str) == Some("log") {
+                            continue;
+                        }
+                        if sender.send(Message::Text(event.to_string().into())).await.is_err() { break; }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+            island_event = island_events.recv() => {
+                match island_event {
                     Ok(event) => if sender.send(Message::Text(event.to_string().into())).await.is_err() { break; },
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(_) => break,
@@ -1105,6 +1317,8 @@ mod tests {
             shutdown: None,
             task: tokio::spawn(std::future::pending()),
             update: UpdateManager::new(directory.path(), directory.path().join("key.pem")),
+            island: IslandHub::new(UiPreferencesStore::new(directory.path())),
+            quit_cancel: Arc::new(std::sync::RwLock::new(None)),
             shutdown_timeout: Duration::from_millis(20),
             theme_changes: watch::channel("system".into()).1,
         };
@@ -1112,5 +1326,110 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), controller.shutdown())
             .await
             .expect("controller shutdown must have a hard deadline");
+    }
+
+    #[tokio::test]
+    async fn app_quit_route_triggers_exit_callback_and_rejects_headless_mode() {
+        use std::net::Ipv4Addr;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let directory = tempdir().unwrap();
+        let static_dir = directory.path().join("static");
+        std::fs::create_dir_all(&static_dir).unwrap();
+        std::fs::write(static_dir.join("index.html"), "<html></html>").unwrap();
+        std::fs::write(
+            static_dir.join("quit-confirm.html"),
+            "<html data-theme-preference=\"system\">__SERVICE_CONSOLE_THEME__</html>",
+        )
+        .unwrap();
+
+        let headless_manager = ServiceManager::new(directory.path()).unwrap();
+        let headless = start_controller(
+            Arc::clone(&headless_manager),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            0,
+            Some("quit-unit-token".into()),
+            &static_dir,
+        )
+        .await
+        .unwrap();
+        let client = reqwest::Client::new();
+        let conflict = client
+            .post(format!("{}api/app/quit", headless.base_url()))
+            .bearer_auth("quit-unit-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(conflict.status(), reqwest::StatusCode::CONFLICT);
+        headless_manager.shutdown().await;
+        headless.shutdown().await;
+
+        let exited = Arc::new(AtomicBool::new(false));
+        let exited_flag = Arc::clone(&exited);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancelled_flag = Arc::clone(&cancelled);
+        let desktop_manager = ServiceManager::new(directory.path()).unwrap();
+        UiPreferencesStore::new(directory.path())
+            .save_theme("dark")
+            .unwrap();
+        let desktop = start_controller_with_update_exit(
+            Arc::clone(&desktop_manager),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            0,
+            Some("quit-unit-token".into()),
+            &static_dir,
+            Some(Arc::new(move || {
+                exited_flag.store(true, Ordering::SeqCst);
+            })),
+        )
+        .await
+        .unwrap();
+        desktop.set_quit_cancel_handler(Arc::new(move || {
+            cancelled_flag.store(true, Ordering::SeqCst);
+        }));
+
+        // The quit-confirm page receives the persisted dark theme preference before paint.
+        let html = client
+            .get(format!("{}quit-confirm", desktop.base_url()))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(html.contains("data-theme-preference=\"dark\""));
+
+        let cancel_payload: Value = client
+            .post(format!("{}api/app/quit-cancel", desktop.base_url()))
+            .bearer_auth("quit-unit-token")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cancel_payload["cancelled"], true);
+        assert!(cancelled.load(Ordering::SeqCst));
+
+        let payload: Value = client
+            .post(format!("{}api/app/quit", desktop.base_url()))
+            .bearer_auth("quit-unit-token")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(payload["quitting"], true);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(exited.load(Ordering::SeqCst));
+        desktop_manager.shutdown().await;
+        desktop.shutdown().await;
     }
 }

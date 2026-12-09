@@ -25,7 +25,11 @@ interface ServiceActions {
   createGroup: (name: string) => Promise<string>;
   deleteGroup: (name: string) => Promise<NormalizedService[]>;
   assignGroup: (name: string, group: string | null, position?: number) => Promise<NormalizedService | undefined>;
-  runGroupAction: (group: string, action: ServiceGroupAction) => Promise<{ services: NormalizedService[]; errors: { service: string; error: string }[] }>;
+  runGroupAction: (
+    group: string,
+    action: ServiceGroupAction,
+    options?: { activeOnly?: boolean },
+  ) => Promise<{ services: NormalizedService[]; errors: { service: string; error: string }[] }>;
   createService: (input: ServiceCreateInput) => Promise<NormalizedService>;
   updateService: (name: string, input: ServiceUpdateInput) => Promise<NormalizedService>;
   deleteService: (name: string) => Promise<void>;
@@ -35,13 +39,16 @@ interface ServiceActions {
 interface UseServicesOptions {
   token: string;
   enabled: boolean;
+  includeLogs?: boolean;
+  pollIntervalMs?: number;
   onError: (title: string, message: string) => void;
 }
 
-function websocketUrl(token: string) {
+function websocketUrl(token: string, includeLogs: boolean) {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
   const url = new URL(`${protocol}//${window.location.host}/ws/events`);
   if (token) url.searchParams.set("token", token);
+  if (!includeLogs) url.searchParams.set("events", "status");
   return url.toString();
 }
 
@@ -51,7 +58,13 @@ function websocketUrl(token: string) {
  * `useServiceStore`, so components can subscribe to individual slices instead
  * of re-rendering on every console update.
  */
-export function useServices({ token, enabled, onError }: UseServicesOptions) {
+export function useServices({
+  token,
+  enabled,
+  includeLogs = true,
+  pollIntervalMs = SERVICE_POLL_INTERVAL,
+  onError,
+}: UseServicesOptions) {
   const api = useMemo(() => createApiClient({ token }), [token]);
   const reconnectAttemptRef = useRef(0);
 
@@ -79,7 +92,7 @@ export function useServices({ token, enabled, onError }: UseServicesOptions) {
     );
     const serviceTimer = window.setInterval(
       () => void store().loadServices({ silent: true }),
-      SERVICE_POLL_INTERVAL,
+      pollIntervalMs,
     );
     const healthTimer = window.setInterval(() => void store().checkHealth(), HEALTH_POLL_INTERVAL);
     return () => {
@@ -87,16 +100,16 @@ export function useServices({ token, enabled, onError }: UseServicesOptions) {
       window.clearInterval(serviceTimer);
       window.clearInterval(healthTimer);
     };
-  }, [enabled]);
+  }, [enabled, pollIntervalMs]);
 
   useEffect(() => {
-    if (!selectedName) return;
+    if (!includeLogs || !selectedName) return;
     const timer = window.setTimeout(
       () => void useServiceStore.getState().loadLogs(selectedName),
       0,
     );
     return () => window.clearTimeout(timer);
-  }, [selectedName]);
+  }, [includeLogs, selectedName]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -108,7 +121,7 @@ export function useServices({ token, enabled, onError }: UseServicesOptions) {
     const connect = () => {
       if (disposed) return;
       store().setSocketStatus("pending");
-      socket = new WebSocket(websocketUrl(token));
+      socket = new WebSocket(websocketUrl(token, includeLogs));
 
       socket.addEventListener("open", () => {
         if (disposed) return;
@@ -116,7 +129,7 @@ export function useServices({ token, enabled, onError }: UseServicesOptions) {
         const current = store();
         current.setSocketStatus("ok");
         void current.loadServices({ silent: true });
-        if (current.selectedName) void current.loadLogs(current.selectedName, { force: true });
+        if (includeLogs && current.selectedName) void current.loadLogs(current.selectedName, { force: true });
       });
 
       socket.addEventListener("message", (event) => {
@@ -148,7 +161,7 @@ export function useServices({ token, enabled, onError }: UseServicesOptions) {
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       socket?.close();
     };
-  }, [enabled, token]);
+  }, [enabled, includeLogs, token]);
 
   /**
    * Store actions are stable across renders, so this bundle is created once and
@@ -165,7 +178,7 @@ export function useServices({ token, enabled, onError }: UseServicesOptions) {
       createGroup: (name) => store().createGroup(name),
       deleteGroup: (name) => store().deleteGroup(name),
       assignGroup: (name, group, position) => store().assignGroup(name, group, position),
-      runGroupAction: (group, action) => store().runGroupAction(group, action),
+      runGroupAction: (group, action, options) => store().runGroupAction(group, action, options),
       createService: (input) => store().createService(input),
       updateService: (name, input) => store().updateService(name, input),
       deleteService: (name) => store().deleteService(name),

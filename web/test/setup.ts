@@ -2,6 +2,7 @@ import { cleanup } from "@testing-library/react";
 import { afterEach } from "vitest";
 
 import { resetConsoleUiStore } from "@/stores/console-ui-store";
+import { resetIslandStore } from "@/stores/island-store";
 import { resetServiceStore } from "@/stores/service-store";
 import { useToastStore } from "@/stores/toast-store";
 
@@ -10,6 +11,7 @@ afterEach(() => {
   useToastStore.getState().reset();
   resetServiceStore();
   resetConsoleUiStore();
+  resetIslandStore();
 });
 
 if (!window.matchMedia) {

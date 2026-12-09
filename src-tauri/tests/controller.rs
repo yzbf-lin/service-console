@@ -2,6 +2,10 @@ use std::{
     collections::BTreeMap,
     fs,
     net::{IpAddr, Ipv4Addr},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -10,7 +14,7 @@ use serde_json::{Value, json};
 use service_console::{
     manager::ServiceManager,
     models::{ServiceDefinition, ServiceState},
-    server::start_controller,
+    server::{start_controller, start_controller_with_update_exit},
 };
 use tempfile::tempdir;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
@@ -670,4 +674,248 @@ async fn groups_persist_assignments_and_control_all_members() {
             .iter()
             .all(|service| service.group.is_none())
     );
+}
+
+#[tokio::test]
+async fn island_api_persists_preferences_broadcasts_updates_and_restarts_active_group_members() {
+    use futures_util::StreamExt;
+
+    let directory = tempdir().unwrap();
+    let static_dir = directory.path().join("static");
+    fs::create_dir_all(&static_dir).unwrap();
+    fs::write(
+        static_dir.join("index.html"),
+        r#"<html data-theme-preference="system">__SERVICE_CONSOLE_THEME__</html>"#,
+    )
+    .unwrap();
+    fs::write(
+        static_dir.join("island.html"),
+        r#"<html data-theme-preference="system">island:__SERVICE_CONSOLE_THEME__</html>"#,
+    )
+    .unwrap();
+
+    let manager = ServiceManager::new(directory.path()).unwrap();
+    let controller = start_controller(
+        manager.clone(),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        0,
+        Some("island-token".into()),
+        static_dir,
+    )
+    .await
+    .unwrap();
+    let client = reqwest::Client::new();
+    let base = controller.base_url();
+
+    // Standalone /island HTML route injects persisted theme with cache-control: no-store.
+    let island_html = client.get(format!("{base}island")).send().await.unwrap();
+    assert_eq!(island_html.status(), StatusCode::OK);
+    assert_eq!(
+        island_html
+            .headers()
+            .get("cache-control")
+            .and_then(|value| value.to_str().ok()),
+        Some("no-store")
+    );
+    assert!(island_html.text().await.unwrap().contains("island:system"));
+
+    // Verify default GET /api/island state before subscribing to live broadcasts.
+    let initial_island: Value = client
+        .get(format!("{base}api/island"))
+        .bearer_auth("island-token")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(initial_island["island"]["preferences"]["edge"], "top");
+
+    // Connect WebSocket for live island state broadcasts.
+    let (mut socket, _) = connect_async(format!(
+        "ws://{}/ws/events?token=island-token",
+        controller.address
+    ))
+    .await
+    .unwrap();
+
+    // Update preferences and confirm persistence + live WebSocket broadcast.
+    let updated: Value = client
+        .put(format!("{base}api/island/preferences"))
+        .bearer_auth("island-token")
+        .json(&json!({
+            "edge": "right",
+            "offset_ratio": 0.35,
+            "hover_delay_ms": 180,
+            "auto_expand_on_failure": false
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(updated["island"]["preferences"]["edge"], "right");
+    assert_eq!(updated["island"]["preferences"]["hover_delay_ms"], 180);
+    assert_eq!(
+        updated["island"]["preferences"]["auto_expand_on_failure"],
+        false
+    );
+
+    let ws_update = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let ws_json: Value = serde_json::from_str(ws_update.to_text().unwrap()).unwrap();
+    assert_eq!(ws_json["type"], "island");
+    assert_eq!(ws_json["data"]["preferences"]["edge"], "right");
+
+    // Reject invalid layout bounds.
+    let bad_layout = client
+        .post(format!("{base}api/island/layout"))
+        .bearer_auth("island-token")
+        .json(&json!({"expanded": true, "width": 0, "height": 300}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_layout.status(), StatusCode::BAD_REQUEST);
+
+    // Toggle mode & open main with service focus.
+    let mode_on: Value = client
+        .post(format!("{base}api/island/mode"))
+        .bearer_auth("island-token")
+        .json(&json!({"active": true, "restore_main": false}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(mode_on["island"]["active"], true);
+
+    let open_main: Value = client
+        .post(format!("{base}api/island/open-main"))
+        .bearer_auth("island-token")
+        .json(&json!({"service": "api-svc", "keep_island": false}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(open_main["island"]["active"], false);
+
+    // Group restart with active_only=true restarts only running/failed members.
+    manager.create_group("backend").await.unwrap();
+    let command = if cfg!(windows) {
+        "ping -n 30 127.0.0.1 >NUL"
+    } else {
+        "sleep 30"
+    };
+    for name in ["api-active", "api-stopped"] {
+        let mut service = definition(name, command, directory.path());
+        service.group = Some("backend".into());
+        manager.add_service(service).await.unwrap();
+    }
+    manager.start("api-active").await.unwrap();
+
+    let restarted: Value = client
+        .post(format!(
+            "{base}api/service-groups/backend/restart?active_only=true"
+        ))
+        .bearer_auth("island-token")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(restarted["result"]["action"], "restart");
+    let restarted_services = restarted["result"]["services"].as_array().unwrap();
+    assert_eq!(restarted_services.len(), 1);
+    assert_eq!(restarted_services[0]["name"], "api-active");
+    assert_eq!(restarted_services[0]["state"], "RUNNING");
+
+    let stopped_service = manager.get_service("api-stopped").await.unwrap();
+    assert_eq!(stopped_service.state, ServiceState::Stopped);
+
+    manager.shutdown().await;
+    controller.shutdown().await;
+}
+
+#[tokio::test]
+async fn app_quit_endpoint_triggers_desktop_exit_callback_and_rejects_headless_mode() {
+    let directory = tempdir().unwrap();
+    let static_dir = directory.path().join("static");
+    fs::create_dir_all(&static_dir).unwrap();
+    fs::write(static_dir.join("index.html"), "<html></html>").unwrap();
+
+    // Standalone controller without a desktop exit callback rejects /api/app/quit.
+    let headless_manager = ServiceManager::new(directory.path()).unwrap();
+    let headless = start_controller(
+        headless_manager.clone(),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        0,
+        Some("quit-token".into()),
+        &static_dir,
+    )
+    .await
+    .unwrap();
+    let client = reqwest::Client::new();
+    let conflict = client
+        .post(format!("{}api/app/quit", headless.base_url()))
+        .bearer_auth("quit-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    headless_manager.shutdown().await;
+    headless.shutdown().await;
+
+    // Desktop-attached controller invokes the clean exit callback.
+    let exited = Arc::new(AtomicBool::new(false));
+    let exited_flag = Arc::clone(&exited);
+    let desktop_manager = ServiceManager::new(directory.path()).unwrap();
+    let desktop = start_controller_with_update_exit(
+        desktop_manager.clone(),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        0,
+        Some("quit-token".into()),
+        &static_dir,
+        Some(Arc::new(move || {
+            exited_flag.store(true, Ordering::SeqCst);
+        })),
+    )
+    .await
+    .unwrap();
+
+    let payload: Value = client
+        .post(format!("{}api/app/quit", desktop.base_url()))
+        .bearer_auth("quit-token")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(payload["quitting"], true);
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(exited.load(Ordering::SeqCst));
+
+    desktop_manager.shutdown().await;
+    desktop.shutdown().await;
 }

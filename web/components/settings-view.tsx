@@ -8,6 +8,10 @@ import {
   Monitor,
   Moon,
   PackageCheck,
+  PanelBottom,
+  PanelLeft,
+  PanelRight,
+  PanelTop,
   RefreshCw,
   RotateCcw,
   Sun,
@@ -28,9 +32,19 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { McpIntegrationCard } from "@/components/mcp-integration-card";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Switch } from "@/components/ui/switch";
+import { DEFAULT_ISLAND_PREFERENCES } from "@/lib/island-logic";
 import { isSupabaseConfigured } from "@/lib/supabase";
 import { formatBytes } from "@/lib/service-logic";
-import type { AppUpdateStatus, McpIntegrationStatus, ResolvedTheme, ThemePreference } from "@/lib/types";
+import type {
+  AppUpdateStatus,
+  IslandEdge,
+  IslandPreferences,
+  IslandPreferencesPatch,
+  McpIntegrationStatus,
+  ResolvedTheme,
+  ThemePreference,
+} from "@/lib/types";
 import { cn } from "@/lib/cn";
 import type { AppUpdateOperation } from "@/hooks/use-app-update";
 import type { McpIntegrationOperation } from "@/hooks/use-mcp-integration";
@@ -42,7 +56,12 @@ interface SettingsViewProps {
   updateOperation: AppUpdateOperation | null;
   mcpStatus: McpIntegrationStatus | null;
   mcpOperation: McpIntegrationOperation | null;
+  islandActive?: boolean;
+  islandDesktopSupported?: boolean;
+  islandPreferences?: IslandPreferences;
   onPreferenceChange: (preference: ThemePreference) => void;
+  onToggleIsland?: (active: boolean) => void;
+  onIslandPreferencesChange?: (patch: IslandPreferencesPatch) => void;
   onCheckForUpdates: () => void;
   onDownloadUpdate: () => void;
   onInstallUpdate: () => void;
@@ -52,6 +71,19 @@ interface SettingsViewProps {
   onCopyMcpConfig: (config: string) => void;
   onRemoveMcp: () => void;
 }
+
+const islandEdges: Array<{ value: IslandEdge; label: string; icon: typeof PanelTop }> = [
+  { value: "top", label: "顶部", icon: PanelTop },
+  { value: "left", label: "左侧", icon: PanelLeft },
+  { value: "right", label: "右侧", icon: PanelRight },
+  { value: "bottom", label: "底部", icon: PanelBottom },
+];
+
+const hoverDelayPresets: Array<{ value: number; label: string }> = [
+  { value: 0, label: "立即展开" },
+  { value: 220, label: "轻快（220ms）" },
+  { value: 450, label: "防误触（450ms）" },
+];
 
 const themes = [
   { value: "system" as const, label: "跟随系统", description: "随 macOS 外观自动切换", icon: Monitor },
@@ -98,7 +130,12 @@ export function SettingsView({
   updateOperation,
   mcpStatus,
   mcpOperation,
+  islandActive = false,
+  islandDesktopSupported = false,
+  islandPreferences = DEFAULT_ISLAND_PREFERENCES,
   onPreferenceChange,
+  onToggleIsland,
+  onIslandPreferencesChange,
   onCheckForUpdates,
   onDownloadUpdate,
   onInstallUpdate,
@@ -200,6 +237,128 @@ export function SettingsView({
           <p className="mt-2 text-[10px] text-muted-foreground" aria-live="polite">
             当前实际使用：{resolvedTheme === "dark" ? "深色主题" : "浅色主题"}
           </p>
+        </section>
+
+        <section aria-labelledby="islandHeading">
+          <div className="mb-2">
+            <h3 id="islandHeading" className="text-[12px] font-semibold">灵动岛模式</h3>
+            <p className="mt-0.5 text-[10px] text-muted-foreground">
+              自动吸附到屏幕边缘，实时跟进服务状态；鼠标悬停展开不同分组的活跃程序，支持快速重启与启停控制。
+            </p>
+          </div>
+
+          <div className="divide-y overflow-hidden rounded-lg border bg-card">
+            <div className="flex items-center justify-between gap-3 px-3 py-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <strong className="text-[12px] font-medium">启用灵动岛模式</strong>
+                  <Badge className="rounded-md px-1.5 py-0.5 text-[9px]" variant={islandActive ? "success" : "secondary"}>
+                    {islandDesktopSupported ? "桌面悬浮吸附" : "窗口悬浮模式"}
+                  </Badge>
+                </div>
+                <p className="mt-0.5 text-[10px] text-muted-foreground">
+                  与桌面主控制台互斥：开启后自动隐藏主窗口并切换为边缘灵动岛，返回主控制台后自动退出灵动岛；也可通过顶部工具栏或系统托盘随时切换。
+                </p>
+              </div>
+              <Switch
+                aria-label="启用灵动岛模式"
+                checked={islandActive}
+                disabled={!onToggleIsland}
+                onCheckedChange={(checked) => onToggleIsland?.(checked)}
+              />
+            </div>
+
+            <div className="space-y-2 px-3 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <strong className="block text-[12px] font-medium">边缘吸附位置</strong>
+                  <small className="mt-0.5 block text-[10px] text-muted-foreground">
+                    拖动灵动岛松手后也会自动吸附到最近的边缘。
+                  </small>
+                </div>
+                <div className="inline-flex items-center gap-1 rounded-lg bg-secondary/60 p-0.5" role="group" aria-label="边缘吸附位置">
+                  {islandEdges.map(({ value, label, icon: Icon }) => {
+                    const selected = islandPreferences.edge === value;
+                    return (
+                      <Button
+                        key={value}
+                        type="button"
+                        size="sm"
+                        variant={selected ? "default" : "ghost"}
+                        className="h-7 gap-1 px-2 text-[10px] shadow-none"
+                        aria-pressed={selected}
+                        disabled={!onIslandPreferencesChange}
+                        onClick={() => onIslandPreferencesChange?.({ edge: value, offset_ratio: 0.5 })}
+                      >
+                        <Icon className="size-3" aria-hidden="true" />
+                        {label}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2 px-3 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <strong className="block text-[12px] font-medium">悬停展开响应</strong>
+                  <small className="mt-0.5 block text-[10px] text-muted-foreground">
+                    控制鼠标划过灵动岛时的预展开防误触延迟，点击胶囊始终立即展开。
+                  </small>
+                </div>
+                <div className="inline-flex items-center gap-1 rounded-lg bg-secondary/60 p-0.5" role="group" aria-label="悬停展开响应">
+                  {hoverDelayPresets.map(({ value, label }) => {
+                    const selected = islandPreferences.hover_delay_ms === value;
+                    return (
+                      <Button
+                        key={value}
+                        type="button"
+                        size="sm"
+                        variant={selected ? "default" : "ghost"}
+                        className="h-7 px-2 text-[10px] shadow-none"
+                        aria-pressed={selected}
+                        disabled={!onIslandPreferencesChange}
+                        onClick={() => onIslandPreferencesChange?.({ hover_delay_ms: value })}
+                      >
+                        {label}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+              <div className="min-w-0 flex-1">
+                <strong className="block text-[12px] font-medium">异常退出自动提醒</strong>
+                <small className="mt-0.5 block text-[10px] text-muted-foreground">
+                  收起状态下有服务失败时，自动弹出异常状态条并提供一键重启。
+                </small>
+              </div>
+              <Switch
+                aria-label="异常退出自动提醒"
+                checked={islandPreferences.auto_expand_on_failure}
+                disabled={!onIslandPreferencesChange}
+                onCheckedChange={(checked) => onIslandPreferencesChange?.({ auto_expand_on_failure: checked })}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+              <div className="min-w-0 flex-1">
+                <strong className="block text-[12px] font-medium">收起栏状态点阵</strong>
+                <small className="mt-0.5 block text-[10px] text-muted-foreground">
+                  在灵动岛收起胶囊右侧展示各服务状态的迷你指示点。
+                </small>
+              </div>
+              <Switch
+                aria-label="收起栏状态点阵"
+                checked={islandPreferences.show_compact_dots}
+                disabled={!onIslandPreferencesChange}
+                onCheckedChange={(checked) => onIslandPreferencesChange?.({ show_compact_dots: checked })}
+              />
+            </div>
+          </div>
         </section>
 
         <section aria-labelledby="updateHeading">

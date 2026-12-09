@@ -6,6 +6,14 @@ import "./globals.css";
 
 const themeBootstrap = `
 (() => {
+  if (window.location.pathname === "/island" || window.location.pathname.startsWith("/island/")) {
+    document.documentElement.dataset.surface = "island";
+  } else if (
+    window.location.pathname === "/quit-confirm"
+    || window.location.pathname.startsWith("/quit-confirm/")
+  ) {
+    document.documentElement.dataset.surface = "dialog";
+  }
   const preference = "__SERVICE_CONSOLE_THEME__";
   const systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
   const theme = preference === "dark" || (preference === "system" && systemDark)

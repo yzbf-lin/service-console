@@ -25,6 +25,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PortsView, type ProcessImportHint } from "@/components/ports-view";
 import { AppLogsView } from "@/components/app-logs-view";
+import { DynamicIsland } from "@/components/dynamic-island";
 import { JenkinsView } from "@/components/jenkins-view";
 import { ServiceControlView } from "@/components/service-control-view";
 import { ServiceFormDialog } from "@/components/service-form-dialog";
@@ -35,6 +36,7 @@ import { Topbar } from "@/components/topbar";
 import { WorkspaceTransition } from "@/components/workspace-transition";
 import { useAppUpdate } from "@/hooks/use-app-update";
 import { useHashView } from "@/hooks/use-hash-view";
+import { useIsland } from "@/hooks/use-island";
 import { useMcpIntegration } from "@/hooks/use-mcp-integration";
 import { useServices } from "@/hooks/use-services";
 import { useTheme } from "@/hooks/use-theme";
@@ -44,6 +46,7 @@ import type {
   NormalizedService,
   ServiceAction,
   ServiceCreateInput,
+  ServiceGroupAction,
   ServiceUpdateInput,
 } from "@/lib/types";
 import { useConsoleUiStore } from "@/stores/console-ui-store";
@@ -154,6 +157,7 @@ function ServiceConsoleContent() {
   );
 
   const serviceState = useServices({ token, enabled: true, onError: showError });
+  const island = useIsland({ api: serviceState.api, enabled: true, onError: showError });
   const appUpdate = useAppUpdate({ api: serviceState.api, onError: showError });
   const mcpIntegration = useMcpIntegration({
     api: serviceState.api,
@@ -183,6 +187,14 @@ function ServiceConsoleContent() {
       "info",
     );
   }, [appUpdate.status, latestVersion, notify, updateAvailable]);
+
+  useEffect(() => {
+    const request = island.focusedServiceRequest;
+    if (!request) return;
+    setActiveView("services");
+    serviceState.selectService(request.name);
+    island.clearFocusServiceRequest();
+  }, [island, serviceState, setActiveView]);
 
   const cancelProcessImport = useCallback(() => {
     processImportRequestId.current += 1;
@@ -322,10 +334,14 @@ function ServiceConsoleContent() {
     }
   }, [serviceState, showError, showSuccess]);
 
-  const runGroupAction = useCallback(async (group: string, action: "start" | "stop") => {
+  const runGroupAction = useCallback(async (
+    group: string,
+    action: ServiceGroupAction,
+    options?: { activeOnly?: boolean },
+  ) => {
     try {
-      const result = await serviceState.runGroupAction(group, action);
-      const label = action === "start" ? "启动" : "停止";
+      const result = await serviceState.runGroupAction(group, action, options);
+      const label = action === "start" ? "启动" : action === "stop" ? "停止" : "重启";
       if (result.errors.length) {
         showError(
           `分组${label}部分失败`,
@@ -405,7 +421,12 @@ function ServiceConsoleContent() {
         updateOperation={appUpdate.operation}
         mcpStatus={mcpIntegration.status}
         mcpOperation={mcpIntegration.operation}
+        islandActive={island.active}
+        islandDesktopSupported={island.desktopSupported}
+        islandPreferences={island.preferences}
         onPreferenceChange={(nextPreference) => void setPreference(nextPreference)}
+        onToggleIsland={(nextActive) => void island.setMode(nextActive, true)}
+        onIslandPreferencesChange={(patch) => void island.updatePreferences(patch)}
         onCheckForUpdates={() => void appUpdate.checkForUpdates()}
         onDownloadUpdate={() => void appUpdate.downloadUpdate()}
         onInstallUpdate={() => void appUpdate.installUpdate()}
@@ -444,9 +465,59 @@ function ServiceConsoleContent() {
     );
   }
 
+  const islandOverlayActive = island.loaded && !island.desktopSupported && island.active;
+
+  if (islandOverlayActive) {
+    return (
+      <MotionConfig reducedMotion="user">
+        <div
+          className="relative flex h-screen w-screen flex-col items-center justify-center overflow-hidden bg-background text-center"
+          data-console-mode="island"
+        >
+          <div className="pointer-events-auto flex flex-col items-center gap-2 px-6">
+            <p className="text-[13px] font-medium text-foreground">已切换到灵动岛模式</p>
+            <p className="text-[11px] text-muted-foreground">
+              悬停屏幕边缘灵动岛可快速管理各分组服务；与桌面主控制台互斥显示。
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="mt-1 h-7 text-[11px]"
+              onClick={() => void island.setMode(false, true)}
+            >
+              返回桌面主控制台
+            </Button>
+          </div>
+          <DynamicIsland
+            surface="overlay"
+            desktopSupported={false}
+            services={serviceState.services}
+            groups={serviceState.groups}
+            busyServices={serviceState.busyServices}
+            busyGroups={serviceState.busyGroups}
+            socketStatus={serviceState.socketStatus}
+            preferences={island.preferences}
+            onServiceAction={(name, action) => handleServiceAction(name, action)}
+            onGroupAction={(group, action, options) => runGroupAction(group, action, options)}
+            onUpdatePreferences={(patch) => island.updatePreferences(patch)}
+            onOpenMain={(service) => {
+              if (service) {
+                changeView("services");
+                serviceState.selectService(service);
+              }
+              void island.setMode(false, true);
+            }}
+            onExitIsland={() => void island.setMode(false, true)}
+          />
+        </div>
+      </MotionConfig>
+    );
+  }
+
   return (
     <MotionConfig reducedMotion="user">
-      <div className="service-console-shell" data-view={activeView}>
+      <div className="service-console-shell" data-view={activeView} data-console-mode="desktop">
         <Topbar
           activeView={activeView}
           apiStatus={serviceState.apiStatus}
@@ -456,8 +527,10 @@ function ServiceConsoleContent() {
           runningCount={runningCount}
           serviceCount={serviceState.services.length}
           selectedServiceName={serviceState.selectedService?.name ?? null}
+          islandActive={island.active}
           onRefresh={() => void refresh()}
           onToggleTheme={toggleTheme}
+          onToggleIsland={() => void island.setMode(!island.active, true)}
         />
 
         <div className="service-console-body" data-view={activeView}>

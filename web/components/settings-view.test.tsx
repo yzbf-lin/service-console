@@ -168,4 +168,44 @@ describe("SettingsView app updates", () => {
     );
     expect(screen.queryByRole("alertdialog")).toBeNull();
   });
+
+  it("configures Dynamic Island mode, edge docking, and hover delay", () => {
+    const onToggleIsland = vi.fn();
+    const onIslandPreferencesChange = vi.fn();
+    render(
+      <SettingsView
+        preference="system"
+        resolvedTheme="dark"
+        updateStatus={updateStatus("up_to_date")}
+        updateOperation={null}
+        mcpStatus={null}
+        mcpOperation={null}
+        islandActive={false}
+        islandDesktopSupported
+        onPreferenceChange={vi.fn()}
+        onToggleIsland={onToggleIsland}
+        onIslandPreferencesChange={onIslandPreferencesChange}
+        onCheckForUpdates={vi.fn()}
+        onDownloadUpdate={vi.fn()}
+        onInstallUpdate={vi.fn()}
+        onInstallMcp={vi.fn()}
+        onRefreshMcp={vi.fn()}
+        onTestMcp={vi.fn()}
+        onCopyMcpConfig={vi.fn()}
+        onRemoveMcp={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("switch", { name: "启用灵动岛模式" }));
+    expect(onToggleIsland).toHaveBeenCalledWith(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "右侧" }));
+    expect(onIslandPreferencesChange).toHaveBeenCalledWith({ edge: "right", offset_ratio: 0.5 });
+
+    fireEvent.click(screen.getByRole("button", { name: "立即展开" }));
+    expect(onIslandPreferencesChange).toHaveBeenCalledWith({ hover_delay_ms: 0 });
+
+    // Island mode and desktop main window are strictly mutually exclusive: no coexistence toggle.
+    expect(screen.queryByRole("switch", { name: "切换时隐藏主窗口" })).toBeNull();
+  });
 });

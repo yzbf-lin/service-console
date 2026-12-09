@@ -24,6 +24,10 @@ import type {
   AppLogSnapshot,
   AppUpdateStatus,
   ClientDiagnosticEvent,
+  IslandEdge,
+  IslandPreferences,
+  IslandPreferencesPatch,
+  IslandStateSnapshot,
   JenkinsBuild,
   JenkinsBuildStages,
   JenkinsBuildParameterValue,
@@ -87,7 +91,11 @@ export interface ServiceConsoleApiClient {
   createServiceGroup(name: string): Promise<string>;
   deleteServiceGroup(name: string): Promise<NormalizedService[]>;
   assignServiceGroup(name: string, group: string | null, position?: number): Promise<NormalizedService[]>;
-  runServiceGroupAction(group: string, action: ServiceGroupAction): Promise<ServiceGroupActionResult>;
+  runServiceGroupAction(
+    group: string,
+    action: ServiceGroupAction,
+    options?: { activeOnly?: boolean },
+  ): Promise<ServiceGroupActionResult>;
   createService(input: ServiceCreateInput): Promise<NormalizedService>;
   updateService(name: string, input: ServiceUpdateInput): Promise<NormalizedService>;
   deleteService(name: string): Promise<void>;
@@ -101,6 +109,14 @@ export interface ServiceConsoleApiClient {
   getProcess(pid: number): Promise<NormalizedProcessCandidate>;
   terminateProcess(pid: number, input: ProcessTerminateInput): Promise<ProcessTerminateResult>;
   updateTheme(theme: ThemePreference): Promise<ThemePreference>;
+  getIslandState(): Promise<IslandStateSnapshot>;
+  updateIslandPreferences(patch: IslandPreferencesPatch): Promise<IslandStateSnapshot>;
+  setIslandMode(active: boolean, restoreMain?: boolean): Promise<IslandStateSnapshot>;
+  setIslandLayout(expanded: boolean, width: number, height: number): Promise<IslandStateSnapshot>;
+  startIslandDrag(): Promise<IslandStateSnapshot>;
+  openMainFromIsland(options?: { service?: string | null; keepIsland?: boolean }): Promise<IslandStateSnapshot>;
+  quitApp(): Promise<{ quitting: boolean }>;
+  cancelQuitApp(): Promise<void>;
   getAppUpdateStatus(): Promise<AppUpdateStatus>;
   checkAppUpdate(): Promise<AppUpdateStatus>;
   downloadAppUpdate(): Promise<AppUpdateStatus>;
@@ -141,6 +157,34 @@ function responseRecord(payload: unknown, key: string): Record<string, unknown> 
     throw new ApiError(`响应缺少 ${key} 字段`, 0, payload);
   }
   return payload[key];
+}
+
+function normalizeIslandEdge(value: unknown): IslandEdge {
+  return value === "left" || value === "right" || value === "bottom" ? value : "top";
+}
+
+function normalizeIslandPreferences(raw: unknown): IslandPreferences {
+  const source = isRecord(raw) ? raw : {};
+  const ratio = Number(source.offset_ratio);
+  const hoverDelay = Number(source.hover_delay_ms);
+  return {
+    edge: normalizeIslandEdge(source.edge),
+    offset_ratio: Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0.5,
+    hover_delay_ms: Number.isFinite(hoverDelay) ? Math.min(1_000, Math.max(0, Math.round(hoverDelay))) : 220,
+    auto_expand_on_failure: source.auto_expand_on_failure !== false,
+    hide_main_window: source.hide_main_window !== false,
+    show_compact_dots: source.show_compact_dots !== false,
+  };
+}
+
+export function normalizeIslandState(raw: unknown): IslandStateSnapshot {
+  const source = isRecord(raw) ? raw : {};
+  return {
+    desktop_supported: Boolean(source.desktop_supported),
+    active: Boolean(source.active),
+    expanded: Boolean(source.expanded),
+    preferences: normalizeIslandPreferences(source.preferences),
+  };
 }
 
 function joinUrl(baseUrl: string, path: string): string {
@@ -287,8 +331,11 @@ export function createApiClient(options: ApiClientOptions = {}): ServiceConsoleA
         ? changed
         : [normalizeService(responseRecord(payload, "service"), name)];
     },
-    async runServiceGroupAction(group, action) {
-      const payload = await request<unknown>(serviceGroupPath(group, `/${action}`), { method: "POST" });
+    async runServiceGroupAction(group, action, options) {
+      const path = action === "restart" && options?.activeOnly
+        ? serviceGroupPath(group, `/${action}?active_only=true`)
+        : serviceGroupPath(group, `/${action}`);
+      const payload = await request<unknown>(path, { method: "POST" });
       const result = responseRecord(payload, "result");
       const errors = Array.isArray(result.errors)
         ? result.errors.filter(isRecord).map((error) => ({
@@ -362,6 +409,61 @@ export function createApiClient(options: ApiClientOptions = {}): ServiceConsoleA
       return isRecord(payload) && ["system", "light", "dark"].includes(String(payload.theme))
         ? payload.theme as ThemePreference
         : theme;
+    },
+    async getIslandState() {
+      const payload = await request<unknown>("/api/island", { cache: "no-store" });
+      return normalizeIslandState(responseRecord(payload, "island"));
+    },
+    async updateIslandPreferences(patch) {
+      const payload = await request<unknown>("/api/island/preferences", {
+        method: "PUT",
+        body: patch,
+        keepalive: true,
+      });
+      return normalizeIslandState(responseRecord(payload, "island"));
+    },
+    async setIslandMode(active, restoreMain = true) {
+      const payload = await request<unknown>("/api/island/mode", {
+        method: "POST",
+        body: { active, restore_main: restoreMain },
+      });
+      return normalizeIslandState(responseRecord(payload, "island"));
+    },
+    async setIslandLayout(expanded, width, height) {
+      const payload = await request<unknown>("/api/island/layout", {
+        method: "POST",
+        body: { expanded, width, height },
+      });
+      return normalizeIslandState(responseRecord(payload, "island"));
+    },
+    async startIslandDrag() {
+      const payload = await request<unknown>("/api/island/drag", { method: "POST" });
+      return normalizeIslandState(responseRecord(payload, "island"));
+    },
+    async openMainFromIsland(options = {}) {
+      const payload = await request<unknown>("/api/island/open-main", {
+        method: "POST",
+        body: {
+          service: options.service ?? null,
+          keep_island: Boolean(options.keepIsland),
+        },
+      });
+      return normalizeIslandState(responseRecord(payload, "island"));
+    },
+    async quitApp() {
+      const payload = await request<unknown>("/api/app/quit", {
+        method: "POST",
+        keepalive: true,
+      });
+      return {
+        quitting: isRecord(payload) ? Boolean(payload.quitting) : true,
+      };
+    },
+    async cancelQuitApp() {
+      await request<unknown>("/api/app/quit-cancel", {
+        method: "POST",
+        keepalive: true,
+      });
     },
     async getAppUpdateStatus() {
       const payload = await request<unknown>("/api/app-update");

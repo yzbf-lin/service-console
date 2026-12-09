@@ -11,6 +11,25 @@ export type ServiceState = (typeof SERVICE_STATES)[number];
 export type ServiceStatus = ServiceState | "UNKNOWN";
 export type ThemePreference = "system" | "light" | "dark";
 export type ResolvedTheme = Exclude<ThemePreference, "system">;
+export type IslandEdge = "top" | "left" | "right" | "bottom";
+
+export interface IslandPreferences {
+  edge: IslandEdge;
+  offset_ratio: number;
+  hover_delay_ms: number;
+  auto_expand_on_failure: boolean;
+  hide_main_window: boolean;
+  show_compact_dots: boolean;
+}
+
+export type IslandPreferencesPatch = Partial<IslandPreferences>;
+
+export interface IslandStateSnapshot {
+  desktop_supported: boolean;
+  active: boolean;
+  expanded: boolean;
+  preferences: IslandPreferences;
+}
 export type ViewId = "services" | "ports" | "jenkins" | "logs" | "settings";
 export type ConnectionState = "pending" | "ok" | "error";
 
@@ -214,7 +233,7 @@ export interface NormalizedProcessCandidate {
 }
 
 export type ServiceLifecycleAction = "start" | "stop" | "restart";
-export type ServiceGroupAction = "start" | "stop";
+export type ServiceGroupAction = "start" | "stop" | "restart";
 export type ServiceDefinitionAction = "edit" | "copy" | "delete";
 export type ServiceAction = ServiceLifecycleAction | ServiceDefinitionAction;
 export type ServiceActionDisabled = Record<ServiceAction, boolean>;
@@ -409,7 +428,22 @@ export interface WsCommandResultEvent {
   error?: string;
 }
 
-export type WsEvent = WsStatusEvent | WsLogEvent | WsCommandResultEvent;
+export interface WsIslandEvent {
+  type: "island";
+  data: IslandStateSnapshot;
+}
+
+export interface WsFocusServiceEvent {
+  type: "focus_service";
+  service: string;
+}
+
+export type WsEvent =
+  | WsStatusEvent
+  | WsLogEvent
+  | WsCommandResultEvent
+  | WsIslandEvent
+  | WsFocusServiceEvent;
 
 export interface WsLifecycleCommand {
   id: string;

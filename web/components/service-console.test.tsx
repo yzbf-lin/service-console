@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ServiceConsole } from "@/components/service-console";
 import { ApiError } from "@/lib/api-client";
+import { DEFAULT_ISLAND_PREFERENCES } from "@/lib/island-logic";
+import { useIslandStore } from "@/stores/island-store";
 import type {
   AppUpdateStatus,
   McpIntegrationStatus,
@@ -155,6 +157,8 @@ vi.mock("@/hooks/use-services", () => ({
     apiStatus: "ok",
     socketStatus: "ok",
     services: [],
+    groups: [],
+    busyGroups: new Set<string>(),
     selectedName: null,
     selectedService: null,
     selectedLogs: [],
@@ -376,5 +380,32 @@ describe("ServiceConsole process shortcut coordination", () => {
     expect(removeListener).toHaveBeenCalledWith("error", handler);
     addListener.mockRestore();
     removeListener.mockRestore();
+  });
+
+  it("hides the desktop workspace when Island mode is active in browser mode", () => {
+    useIslandStore.setState({
+      loaded: true,
+      desktopSupported: false,
+      active: true,
+      expanded: false,
+      preferences: DEFAULT_ISLAND_PREFERENCES,
+      focusedServiceRequest: null,
+    });
+    try {
+      render(<ServiceConsole />);
+      expect(screen.queryByText("公共顶部栏")).toBeNull();
+      expect(screen.queryByTestId("sidebar")).toBeNull();
+      expect(screen.getByRole("region", { name: "Service Console 灵动岛" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "返回桌面主控制台" })).toBeTruthy();
+    } finally {
+      useIslandStore.setState({
+        loaded: false,
+        desktopSupported: false,
+        active: false,
+        expanded: false,
+        preferences: DEFAULT_ISLAND_PREFERENCES,
+        focusedServiceRequest: null,
+      });
+    }
   });
 });

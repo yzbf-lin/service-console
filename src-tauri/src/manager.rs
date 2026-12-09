@@ -57,6 +57,7 @@ pub struct GroupActionResult {
 enum GroupAction {
     Start,
     Stop,
+    Restart,
 }
 
 impl GroupAction {
@@ -64,6 +65,7 @@ impl GroupAction {
         match self {
             Self::Start => "start",
             Self::Stop => "stop",
+            Self::Restart => "restart",
         }
     }
 }
@@ -237,12 +239,18 @@ impl ServiceManager {
             .read()
             .await
             .iter()
-            .filter(|(_, service)| service.pid.is_some())
+            .filter(|(_, service)| {
+                service.pid.is_some() || service.guardian_registration_id.is_some()
+            })
             .map(|(name, _)| name.clone())
             .collect();
-        for name in names {
-            let _ = self.stop(&name).await;
-        }
+        let stops = names.into_iter().map(|name| {
+            let manager = Arc::clone(self);
+            async move {
+                let _ = manager.stop(&name).await;
+            }
+        });
+        futures_util::future::join_all(stops).await;
         if let Err(error) = self.guardian.lock().await.shutdown().await {
             runtime_log::warn("guardian.shutdown_failed", error);
         }
@@ -482,17 +490,28 @@ impl ServiceManager {
     }
 
     pub async fn start_group(self: &Arc<Self>, group: &str) -> AppResult<GroupActionResult> {
-        self.run_group_action(group, GroupAction::Start).await
+        self.run_group_action(group, GroupAction::Start, false)
+            .await
     }
 
     pub async fn stop_group(self: &Arc<Self>, group: &str) -> AppResult<GroupActionResult> {
-        self.run_group_action(group, GroupAction::Stop).await
+        self.run_group_action(group, GroupAction::Stop, false).await
+    }
+
+    pub async fn restart_group(
+        self: &Arc<Self>,
+        group: &str,
+        active_only: bool,
+    ) -> AppResult<GroupActionResult> {
+        self.run_group_action(group, GroupAction::Restart, active_only)
+            .await
     }
 
     async fn run_group_action(
         self: &Arc<Self>,
         group: &str,
         action: GroupAction,
+        active_only: bool,
     ) -> AppResult<GroupActionResult> {
         let group = normalize_group_name(group)?;
         if !self.groups.read().await.contains(&group) {
@@ -504,6 +523,13 @@ impl ServiceManager {
             .await
             .iter()
             .filter(|(_, service)| service.definition.group.as_deref() == Some(group.as_str()))
+            .filter(|(_, service)| {
+                !active_only
+                    || matches!(
+                        service.state,
+                        ServiceState::Running | ServiceState::Starting | ServiceState::Failed
+                    )
+            })
             .map(|(name, _)| name.clone())
             .collect();
         let operations = names.into_iter().map(|name| {
@@ -512,6 +538,7 @@ impl ServiceManager {
                 let result = match action {
                     GroupAction::Start => manager.start(&name).await,
                     GroupAction::Stop => manager.stop(&name).await,
+                    GroupAction::Restart => manager.restart(&name).await,
                 };
                 (name, result)
             }

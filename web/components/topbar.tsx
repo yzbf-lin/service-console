@@ -18,8 +18,10 @@ interface TopbarProps {
   runningCount: number;
   serviceCount: number;
   selectedServiceName: string | null;
+  islandActive?: boolean;
   onRefresh: () => void;
   onToggleTheme: () => void;
+  onToggleIsland?: () => void;
 }
 
 const connectionCopy: Record<ConnectionState, { api: string; socket: string }> = {
@@ -62,6 +64,31 @@ function ConnectionItem({ kind, state }: { kind: "api" | "socket"; state: Connec
   );
 }
 
+function IslandModeIcon({ active }: { active: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      className="size-4"
+      fill="none"
+      aria-hidden="true"
+    >
+      <rect
+        x="2.25"
+        y="6.25"
+        width="15.5"
+        height="7.5"
+        rx="3.75"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        fill={active ? "currentColor" : "none"}
+        fillOpacity={active ? 0.16 : 0}
+      />
+      <circle cx="6.75" cy="10" r="1.5" fill="currentColor" />
+      <rect x="10.25" y="9.15" width="4.5" height="1.7" rx="0.85" fill="currentColor" opacity="0.72" />
+    </svg>
+  );
+}
+
 export function Topbar({
   activeView,
   apiStatus,
@@ -71,8 +98,10 @@ export function Topbar({
   runningCount,
   serviceCount,
   selectedServiceName,
+  islandActive = false,
   onRefresh,
   onToggleTheme,
+  onToggleIsland,
 }: TopbarProps) {
   const reducedMotion = useReducedMotion();
   const context = viewCopy[activeView];
@@ -111,6 +140,24 @@ export function Topbar({
       </div>
 
       <div className="flex items-center justify-end gap-1 px-2.5">
+        {onToggleIsland ? (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className={cn(
+              "size-8 rounded-lg shadow-none",
+              islandActive && "bg-accent text-accent-foreground",
+            )}
+            type="button"
+            aria-pressed={islandActive}
+            aria-label={islandActive ? "退出灵动岛模式" : "切换到灵动岛模式"}
+            title={islandActive ? "退出灵动岛模式" : "切换到灵动岛模式"}
+            onClick={onToggleIsland}
+          >
+            <IslandModeIcon active={islandActive} />
+          </Button>
+        ) : null}
+
         <Button
           variant="ghost"
           size="icon-sm"

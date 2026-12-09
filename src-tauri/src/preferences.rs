@@ -10,16 +10,143 @@ use crate::{
     models::expand_home,
 };
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum IslandEdge {
+    #[default]
+    Top,
+    Left,
+    Right,
+    Bottom,
+}
+
+impl IslandEdge {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Bottom => "bottom",
+        }
+    }
+
+    pub fn is_vertical(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+}
+
+fn default_offset_ratio() -> f64 {
+    0.5
+}
+
+fn default_hover_delay_ms() -> u64 {
+    220
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct IslandPreferences {
+    #[serde(default)]
+    pub edge: IslandEdge,
+    #[serde(default = "default_offset_ratio")]
+    pub offset_ratio: f64,
+    #[serde(default = "default_hover_delay_ms")]
+    pub hover_delay_ms: u64,
+    #[serde(default = "default_true")]
+    pub auto_expand_on_failure: bool,
+    #[serde(default = "default_true")]
+    pub hide_main_window: bool,
+    #[serde(default = "default_true")]
+    pub show_compact_dots: bool,
+}
+
+impl Default for IslandPreferences {
+    fn default() -> Self {
+        Self {
+            edge: IslandEdge::Top,
+            offset_ratio: default_offset_ratio(),
+            hover_delay_ms: default_hover_delay_ms(),
+            auto_expand_on_failure: true,
+            hide_main_window: true,
+            show_compact_dots: true,
+        }
+    }
+}
+
+impl IslandPreferences {
+    pub fn normalized(mut self) -> Self {
+        self.offset_ratio = if self.offset_ratio.is_finite() {
+            self.offset_ratio.clamp(0.0, 1.0)
+        } else {
+            default_offset_ratio()
+        };
+        self.hover_delay_ms = self.hover_delay_ms.min(1_000);
+        // Dynamic Island mode and desktop main window are strictly mutually exclusive.
+        self.hide_main_window = true;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct IslandPreferencesPatch {
+    pub edge: Option<IslandEdge>,
+    pub offset_ratio: Option<f64>,
+    pub hover_delay_ms: Option<u64>,
+    pub auto_expand_on_failure: Option<bool>,
+    pub hide_main_window: Option<bool>,
+    pub show_compact_dots: Option<bool>,
+}
+
+impl IslandPreferencesPatch {
+    pub fn apply_to(self, current: &IslandPreferences) -> AppResult<IslandPreferences> {
+        let mut next = current.clone();
+        if let Some(edge) = self.edge {
+            next.edge = edge;
+        }
+        if let Some(offset_ratio) = self.offset_ratio {
+            if !offset_ratio.is_finite() || !(0.0..=1.0).contains(&offset_ratio) {
+                return Err(AppError::bad_request(
+                    "offset_ratio must be a finite number between 0.0 and 1.0",
+                ));
+            }
+            next.offset_ratio = offset_ratio;
+        }
+        if let Some(hover_delay_ms) = self.hover_delay_ms {
+            if hover_delay_ms > 1_000 {
+                return Err(AppError::bad_request(
+                    "hover_delay_ms must be between 0 and 1000",
+                ));
+            }
+            next.hover_delay_ms = hover_delay_ms;
+        }
+        if let Some(auto_expand_on_failure) = self.auto_expand_on_failure {
+            next.auto_expand_on_failure = auto_expand_on_failure;
+        }
+        if self.hide_main_window.is_some() {
+            next.hide_main_window = true;
+        }
+        if let Some(show_compact_dots) = self.show_compact_dots {
+            next.show_compact_dots = show_compact_dots;
+        }
+        Ok(next.normalized())
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct PreferencesFile {
     #[serde(default = "version")]
     version: u32,
     #[serde(default = "default_theme")]
     theme: String,
+    #[serde(default)]
+    island: IslandPreferences,
 }
 
 fn version() -> u32 {
-    1
+    2
 }
 fn default_theme() -> String {
     "system".into()
@@ -37,13 +164,36 @@ impl UiPreferencesStore {
         }
     }
 
-    pub fn load_theme(&self) -> String {
+    fn load_file(&self) -> PreferencesFile {
         fs::read(&self.path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<PreferencesFile>(&bytes).ok())
-            .map(|value| value.theme)
-            .filter(|theme| matches!(theme.as_str(), "system" | "light" | "dark"))
-            .unwrap_or_else(default_theme)
+            .map(|mut file| {
+                if !matches!(file.theme.as_str(), "system" | "light" | "dark") {
+                    file.theme = default_theme();
+                }
+                file.island = file.island.normalized();
+                file
+            })
+            .unwrap_or_else(|| PreferencesFile {
+                version: version(),
+                theme: default_theme(),
+                island: IslandPreferences::default(),
+            })
+    }
+
+    fn save_file(&self, file: &PreferencesFile) -> AppResult<()> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut encoded = serde_json::to_vec_pretty(file)?;
+        encoded.push(b'\n');
+        fs::write(&self.path, encoded)?;
+        Ok(())
+    }
+
+    pub fn load_theme(&self) -> String {
+        self.load_file().theme
     }
 
     pub fn save_theme(&self, theme: &str) -> AppResult<()> {
@@ -52,15 +202,96 @@ impl UiPreferencesStore {
                 "theme must be system, light, or dark",
             ));
         }
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
+        let mut file = self.load_file();
+        file.version = version();
+        file.theme = theme.into();
+        self.save_file(&file)
+    }
+
+    pub fn load_island(&self) -> IslandPreferences {
+        self.load_file().island
+    }
+
+    pub fn save_island(&self, island: &IslandPreferences) -> AppResult<IslandPreferences> {
+        let normalized = island.clone().normalized();
+        let mut file = self.load_file();
+        file.version = version();
+        file.island = normalized.clone();
+        self.save_file(&file)?;
+        Ok(normalized)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn preserves_theme_and_island_preferences_across_updates() {
+        let directory = tempdir().unwrap();
+        let store = UiPreferencesStore::new(directory.path());
+
+        // Legacy v1 file with only theme still loads default island settings.
+        fs::write(
+            directory.path().join("ui-preferences.json"),
+            r#"{"version":1,"theme":"dark"}"#,
+        )
+        .unwrap();
+        assert_eq!(store.load_theme(), "dark");
+        assert_eq!(store.load_island(), IslandPreferences::default());
+
+        let updated = IslandPreferences {
+            edge: IslandEdge::Right,
+            offset_ratio: 0.25,
+            hover_delay_ms: 150,
+            auto_expand_on_failure: false,
+            hide_main_window: false,
+            show_compact_dots: true,
+        };
+        let expected = IslandPreferences {
+            hide_main_window: true,
+            ..updated.clone()
+        };
+        store.save_island(&updated).unwrap();
+        assert_eq!(store.load_theme(), "dark");
+        assert_eq!(store.load_island(), expected);
+
+        store.save_theme("light").unwrap();
+        assert_eq!(store.load_theme(), "light");
+        assert_eq!(store.load_island(), expected);
+    }
+
+    #[test]
+    fn validates_island_preference_patches() {
+        let base = IslandPreferences::default();
+        assert!(
+            IslandPreferencesPatch {
+                offset_ratio: Some(1.5),
+                ..Default::default()
+            }
+            .apply_to(&base)
+            .is_err()
+        );
+        assert!(
+            IslandPreferencesPatch {
+                hover_delay_ms: Some(1_500),
+                ..Default::default()
+            }
+            .apply_to(&base)
+            .is_err()
+        );
+        let patched = IslandPreferencesPatch {
+            edge: Some(IslandEdge::Left),
+            offset_ratio: Some(0.4),
+            hover_delay_ms: Some(0),
+            ..Default::default()
         }
-        let mut encoded = serde_json::to_vec_pretty(&PreferencesFile {
-            version: 1,
-            theme: theme.into(),
-        })?;
-        encoded.push(b'\n');
-        fs::write(&self.path, encoded)?;
-        Ok(())
+        .apply_to(&base)
+        .unwrap();
+        assert_eq!(patched.edge, IslandEdge::Left);
+        assert_eq!(patched.offset_ratio, 0.4);
+        assert_eq!(patched.hover_delay_ms, 0);
+        assert!(patched.auto_expand_on_failure);
     }
 }

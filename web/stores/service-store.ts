@@ -20,6 +20,7 @@ import type {
   WsEvent,
 } from "@/lib/types";
 import { isRecord } from "@/lib/utils";
+import { useIslandStore } from "@/stores/island-store";
 
 type ErrorReporter = (title: string, message: string) => void;
 
@@ -59,7 +60,11 @@ interface ServiceStoreState {
   createGroup: (name: string) => Promise<string>;
   deleteGroup: (name: string) => Promise<NormalizedService[]>;
   assignGroup: (name: string, group: string | null, position?: number) => Promise<NormalizedService | undefined>;
-  runGroupAction: (group: string, action: ServiceGroupAction) => Promise<{ services: NormalizedService[]; errors: { service: string; error: string }[] }>;
+  runGroupAction: (
+    group: string,
+    action: ServiceGroupAction,
+    options?: { activeOnly?: boolean },
+  ) => Promise<{ services: NormalizedService[]; errors: { service: string; error: string }[] }>;
   createService: (input: ServiceCreateInput) => Promise<NormalizedService>;
   updateService: (name: string, input: ServiceUpdateInput) => Promise<NormalizedService>;
   deleteService: (name: string) => Promise<void>;
@@ -230,6 +235,14 @@ export const useServiceStore = create<ServiceStoreState>()((set, get) => ({
     }
     if (payload.type === "log" && typeof payload.service === "string") {
       state.appendLogs(payload.service, [normalizeLogEntry(payload.data)]);
+      return;
+    }
+    if (payload.type === "island" && isRecord(payload.data)) {
+      useIslandStore.getState().applySnapshot(payload.data);
+      return;
+    }
+    if (payload.type === "focus_service" && typeof payload.service === "string" && payload.service.trim()) {
+      useIslandStore.getState().requestFocusService(payload.service.trim());
     }
   },
 
@@ -266,9 +279,13 @@ export const useServiceStore = create<ServiceStoreState>()((set, get) => ({
     return changed.find((service) => service.name === name);
   },
 
-  runGroupAction: async (group, action) => {
+  runGroupAction: async (group, action, options) => {
     const names = [...get().servicesByName.values()]
       .filter((service) => service.group === group)
+      .filter((service) => (
+        !(action === "restart" && options?.activeOnly)
+        || ["RUNNING", "STARTING", "FAILED"].includes(service.status)
+      ))
       .map((service) => service.name);
 
     set({
@@ -277,7 +294,7 @@ export const useServiceStore = create<ServiceStoreState>()((set, get) => ({
     });
 
     try {
-      const result = await requireApi(get()).runServiceGroupAction(group, action);
+      const result = await requireApi(get()).runServiceGroupAction(group, action, options);
       result.services.forEach((service) => get().mergeService(service));
       return result;
     } finally {

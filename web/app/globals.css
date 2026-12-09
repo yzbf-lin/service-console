@@ -51,6 +51,17 @@
   /* Width of the icon rail; the topbar brand column mirrors it. */
   --workspace-sidebar-width: 57px;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Hardware obsidian tokens for Dynamic Island mode (theme-independent optical black). */
+  --island-obsidian: #050507;
+  --island-surface: #121318;
+  --island-surface-hover: #1a1c23;
+  --island-ink: #f5f7fa;
+  --island-ink-muted: rgba(245, 247, 250, 0.56);
+  --island-hairline: rgba(255, 255, 255, 0.1);
+  --island-emerald: #32d74b;
+  --island-amber: #ff9f0a;
+  --island-crimson: #ff453a;
 }
 
 :root[data-theme="dark"] {
@@ -378,4 +389,76 @@ button:disabled,
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* Standalone native transparent Tauri window surface for /island and /quit-confirm */
+:root[data-surface="island"],
+:root[data-surface="island"] body,
+:root[data-surface="dialog"],
+:root[data-surface="dialog"] body {
+  min-width: 0;
+  background: transparent !important;
+  background-color: transparent !important;
+  overflow: hidden;
+  user-select: none;
+}
+
+.quit-confirm-card {
+  box-shadow:
+    0 20px 48px rgba(0, 0, 0, 0.54),
+    0 4px 14px rgba(0, 0, 0, 0.34);
+}
+
+.island-shell {
+  background-color: var(--island-obsidian);
+  color: var(--island-ink);
+  will-change: transform, width, height;
+  box-shadow:
+    0 14px 30px rgba(0, 0, 0, 0.44),
+    0 3px 10px rgba(0, 0, 0, 0.3);
+}
+
+.island-scroll-fade-top {
+  background: linear-gradient(to bottom, var(--island-obsidian) 0%, transparent 100%);
+}
+
+.island-scroll-fade-bottom {
+  background: linear-gradient(to top, var(--island-obsidian) 0%, transparent 100%);
+}
+
+.island-shell-collapsed {
+  box-shadow:
+    0 6px 18px rgba(0, 0, 0, 0.36),
+    0 2px 5px rgba(0, 0, 0, 0.24);
+}
+
+.island-scroll {
+  -ms-overflow-style: none;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.island-scroll::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+@keyframes island-sonar {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.78;
+  }
+  70% {
+    transform: scale(2.25);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.25);
+    opacity: 0;
+  }
+}
+
+.island-led-ring {
+  animation: island-sonar 1.7s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
