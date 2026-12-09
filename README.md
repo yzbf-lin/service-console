@@ -26,11 +26,11 @@ dashboard, command-line client, or terminal UI. It launches ordinary processes d
 requiring Docker or another container runtime.
 
 <p align="center">
-  <img src="docs/assets/screenshots/service-control.png" width="100%" alt="Service Console service control workspace">
+  <img src="docs/assets/screenshots/dynamic-island.gif" width="100%" alt="Service Console Dynamic Island mode demo">
 </p>
 
 <p align="center">
-  <sub>Service list, live xterm.js output, lifecycle controls, and runtime metrics in one compact workspace.</sub>
+  <sub>One-click switch from the main console to edge-docked Dynamic Island mode — hover to control grouped services, recover crashes with quick restart, and snap across screen edges.</sub>
 </p>
 
 ## Highlights
@@ -72,18 +72,16 @@ requiring Docker or another container runtime.
 The screenshots and demo below use isolated, anonymized demo processes. No personal service
 definitions, credentials, or production logs are included.
 
-### Dynamic Island mode
+### Service control workspace
 
 <p align="center">
-  <img src="docs/assets/screenshots/dynamic-island.gif" width="100%" alt="Service Console Dynamic Island mode demo">
+  <img src="docs/assets/screenshots/service-control.png" width="100%" alt="Service Console service control workspace">
 </p>
 
-Switch from the topbar into a floating Dynamic Island pill docked flush against any screen edge
-(top, right, bottom, or left). Hover to expand grouped services with live metrics and one-click
-start, stop, or restart controls; the collapsed pill displays compact status dots and automatically
-pops out an alert bar with quick restart whenever a service fails unexpectedly. Drag to snap to
-another edge — left and right edges collapse into a vertical edge capsule — or return to the main
-console in one click.
+Service list, live xterm.js output, lifecycle controls, and runtime metrics live in one compact
+workspace. From the topbar, switch anytime into Dynamic Island mode — docked flush against any
+screen edge with hover-to-expand grouped controls, automatic failure alerts, vertical side
+capsules, and one-click return to the main console.
 
 ### Create a service from a running process
 

@@ -17,11 +17,11 @@ Service Console 是面向开发工作流的原生进程管理器。服务命令�
 不依赖 Docker 或其他容器运行时。
 
 <p align="center">
-  <img src="docs/assets/screenshots/service-control.png" width="100%" alt="Service Console 服务控制工作区">
+  <img src="docs/assets/screenshots/dynamic-island.gif" width="100%" alt="Service Console 灵动岛模式演示">
 </p>
 
 <p align="center">
-  <sub>服务列表、xterm.js 实时日志、生命周期控制与运行指标集中在同一个紧凑工作区。</sub>
+  <sub>从主控制台一键切入边缘吸附灵动岛：悬停展开分组控制、异常退出自动提醒与快速重启、支持四边拖拽停靠与侧边竖向胶囊。</sub>
 </p>
 
 ## 主要功能
@@ -52,13 +52,13 @@ Service Console 是面向开发工作流的原生进程管理器。服务命令�
 
 以下截图与演示全部使用隔离、脱敏的临时演示进程，不包含个人服务配置、凭据或真实项目日志。
 
-### 灵动岛模式
+### 服务控制工作区
 
 <p align="center">
-  <img src="docs/assets/screenshots/dynamic-island.gif" width="100%" alt="Service Console 灵动岛模式演示">
+  <img src="docs/assets/screenshots/service-control.png" width="100%" alt="Service Console 服务控制工作区">
 </p>
 
-在顶栏一键切换到边缘吸附的灵动岛悬浮模式（支持顶、右、底、左四边吸附与拖拽贴边，左右边缘自动收起为竖向胶囊）。收起时通过状态胶囊和迷你点阵实时跟进服务状态；鼠标悬停平滑展开按分组排列的服务控制面板，支持一键启停、快捷重启以及「活跃 / 全部」视图切换；服务异常退出时自动弹出提醒条并支持一键快速重启，随时可一键返回主控制台。
+服务列表、xterm.js 实时日志、生命周期控制与运行指标集中在同一个紧凑工作区。点击顶栏按钮即可随时切入边缘吸附的灵动岛模式，悬停展开分组服务、自动提醒异常退出并一键快速重启，或拖拽吸附到屏幕四边随时返回主控制台。
 
 ### 从运行中进程创建服务
 
