@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 #[cfg(not(windows))]
@@ -16,9 +17,10 @@ use tauri::{
     AppHandle, Manager, PhysicalPosition, Position, Size, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent, window::Color,
 };
-use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
+use tokio::sync::{Mutex, RwLock, broadcast, mpsc, watch};
 
 use crate::{
+    desktop_theme,
     error::{AppError, AppResult},
     preferences::{IslandEdge, IslandPreferences, IslandPreferencesPatch, UiPreferencesStore},
     runtime_log,
@@ -26,6 +28,7 @@ use crate::{
 
 pub const ISLAND_WINDOW_LABEL: &str = "island";
 pub const MAIN_WINDOW_LABEL: &str = "main";
+pub const JENKINS_WINDOW_LABEL: &str = "jenkins";
 
 const DEFAULT_COLLAPSED_HORIZONTAL_WIDTH: f64 = 324.0;
 const DEFAULT_COLLAPSED_HORIZONTAL_HEIGHT: f64 = 52.0;
@@ -42,7 +45,6 @@ const GLIDE_STEPS: usize = 10;
 const GLIDE_DURATION_MS: u64 = 130;
 const DRAG_SETTLE_DEBOUNCE_MS: u64 = 140;
 const TOPMOST_WATCHDOG_MS: u64 = 1_500;
-const PREWARM_DELAY_MS: u64 = 1_200;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MonitorGeometry {
@@ -242,11 +244,44 @@ pub fn interpolate_glide(from: (i32, i32), to: (i32, i32), progress: f64) -> (i3
     (x.round() as i32, y.round() as i32)
 }
 
+fn normalize_settings_view(view: Option<String>, has_service: bool) -> Option<String> {
+    if has_service {
+        return Some("services".into());
+    }
+    let candidate = view?.trim().to_ascii_lowercase();
+    match candidate.as_str() {
+        "general" | "settings" => Some("general".into()),
+        "services" => Some("services".into()),
+        "jenkins" => Some("jenkins".into()),
+        "logs" => Some("logs".into()),
+        _ => None,
+    }
+}
+
+pub fn build_settings_url(
+    base_url: &str,
+    token: &str,
+    view: Option<&str>,
+    service: Option<&str>,
+) -> String {
+    let mut url = format!("{base_url}?token={token}");
+    if let Some(service) = service.filter(|value| !value.is_empty()) {
+        let encoded = utf8_percent_encode(service, NON_ALPHANUMERIC);
+        url.push_str(&format!("&service={encoded}"));
+    }
+    if let Some(view) = view.filter(|value| !value.is_empty() && *value != "general") {
+        url.push('#');
+        url.push_str(view);
+    }
+    url
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct IslandSnapshot {
     pub desktop_supported: bool,
     pub active: bool,
     pub expanded: bool,
+    pub jenkins_enabled: bool,
     pub preferences: IslandPreferences,
 }
 
@@ -254,19 +289,20 @@ pub struct IslandSnapshot {
 pub enum IslandCommand {
     SetMode {
         active: bool,
-        restore_main: bool,
     },
     UpdatePreferences(IslandPreferences),
+    SetJenkinsEnabled(bool),
     SetLayout {
         expanded: bool,
         width: f64,
         height: f64,
     },
     StartDrag,
-    OpenMain {
+    OpenSettings {
+        view: Option<String>,
         service: Option<String>,
-        keep_island: bool,
     },
+    OpenJenkins,
 }
 
 pub struct IslandHub {
@@ -281,6 +317,7 @@ pub struct IslandHub {
 impl IslandHub {
     pub fn new(preferences_store: UiPreferencesStore) -> Arc<Self> {
         let preferences = preferences_store.load_island();
+        let jenkins_enabled = preferences_store.load_jenkins_enabled();
         let (events, _) = broadcast::channel(64);
         Arc::new(Self {
             preferences_store,
@@ -288,6 +325,7 @@ impl IslandHub {
                 desktop_supported: false,
                 active: false,
                 expanded: false,
+                jenkins_enabled,
                 preferences,
             }),
             events,
@@ -320,6 +358,8 @@ impl IslandHub {
         let snapshot = {
             let mut state = self.state.write().await;
             state.desktop_supported = true;
+            // Dynamic Island is the primary desktop mode from startup.
+            state.active = true;
             state.clone()
         };
         self.broadcast_state(&snapshot);
@@ -332,6 +372,13 @@ impl IslandHub {
 
     pub async fn snapshot(&self) -> IslandSnapshot {
         self.state.read().await.clone()
+    }
+
+    pub fn broadcast_theme(&self, theme: &str) {
+        let _ = self.events.send(json!({
+            "type": "theme",
+            "theme": theme,
+        }));
     }
 
     pub async fn update_preferences(
@@ -347,6 +394,19 @@ impl IslandHub {
             state.clone()
         };
         self.send_desktop(IslandCommand::UpdatePreferences(saved))
+            .await;
+        self.broadcast_state(&snapshot);
+        Ok(snapshot)
+    }
+
+    pub async fn set_jenkins_enabled(&self, enabled: bool) -> AppResult<IslandSnapshot> {
+        let saved = self.preferences_store.save_jenkins_enabled(enabled)?;
+        let snapshot = {
+            let mut state = self.state.write().await;
+            state.jenkins_enabled = saved;
+            state.clone()
+        };
+        self.send_desktop(IslandCommand::SetJenkinsEnabled(saved))
             .await;
         self.broadcast_state(&snapshot);
         Ok(snapshot)
@@ -371,18 +431,14 @@ impl IslandHub {
         Ok(snapshot)
     }
 
-    pub async fn set_mode(&self, active: bool, restore_main: bool) -> IslandSnapshot {
+    pub async fn set_mode(&self, active: bool, _restore_main: bool) -> IslandSnapshot {
         let snapshot = {
             let mut state = self.state.write().await;
             state.active = active;
             state.expanded = false;
             state.clone()
         };
-        self.send_desktop(IslandCommand::SetMode {
-            active,
-            restore_main,
-        })
-        .await;
+        self.send_desktop(IslandCommand::SetMode { active }).await;
         self.broadcast_state(&snapshot);
         snapshot
     }
@@ -418,23 +474,27 @@ impl IslandHub {
         self.snapshot().await
     }
 
-    pub async fn open_main(&self, service: Option<String>, _keep_island: bool) -> IslandSnapshot {
+    pub async fn open_settings(
+        &self,
+        view: Option<String>,
+        service: Option<String>,
+    ) -> IslandSnapshot {
         let normalized_service = service
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty());
-        // Strict mutual exclusion: opening desktop main window always exits Island mode.
-        let snapshot = {
-            let mut state = self.state.write().await;
-            state.active = false;
-            state.expanded = false;
-            state.clone()
-        };
-        self.send_desktop(IslandCommand::OpenMain {
+        let normalized_view = normalize_settings_view(view, normalized_service.is_some());
+        // Dynamic Island remains always-docked while Settings opens on demand.
+        let snapshot = self.snapshot().await;
+        self.send_desktop(IslandCommand::OpenSettings {
+            view: normalized_view.clone(),
             service: normalized_service.clone(),
-            keep_island: false,
         })
         .await;
-        self.broadcast_state(&snapshot);
+        let _ = self.events.send(json!({
+            "type": "open_settings",
+            "view": normalized_view,
+            "service": normalized_service,
+        }));
         if let Some(name) = normalized_service {
             let _ = self.events.send(json!({
                 "type": "focus_service",
@@ -442,6 +502,17 @@ impl IslandHub {
             }));
         }
         snapshot
+    }
+
+    pub async fn open_jenkins(&self) -> AppResult<IslandSnapshot> {
+        let snapshot = self.snapshot().await;
+        if !snapshot.jenkins_enabled {
+            return Err(AppError::conflict(
+                "Jenkins 附属能力未启用，请先在设置中开启",
+            ));
+        }
+        self.send_desktop(IslandCommand::OpenJenkins).await;
+        Ok(snapshot)
     }
 
     async fn send_desktop(&self, command: IslandCommand) {
@@ -482,35 +553,74 @@ pub fn spawn_desktop_island_controller(
     hub: Arc<IslandHub>,
     base_url: String,
     token: String,
+    theme_changes: watch::Receiver<String>,
     mut commands: mpsc::UnboundedReceiver<IslandCommand>,
 ) {
     tauri::async_runtime::spawn(async move {
-        let initial_edge = hub.snapshot().await.preferences.edge;
-        let tracker = IslandWindowTracker::new(initial_edge);
+        let initial_snapshot = hub.snapshot().await;
+        let tracker = IslandWindowTracker::new(initial_snapshot.preferences.edge);
 
-        // Pre-warm the hidden island WebView in the background so entering Island mode is instant.
+        // Watch theme updates once and apply them to both Settings and Jenkins desktop windows.
         {
-            let warm_handle = handle.clone();
-            let warm_hub = Arc::clone(&hub);
-            let warm_tracker = tracker.clone();
-            let warm_base_url = base_url.clone();
-            let warm_token = token.clone();
+            let theme_handle = handle.clone();
+            let theme_hub = Arc::clone(&hub);
+            let mut rx = theme_changes.clone();
             tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(PREWARM_DELAY_MS)).await;
-                if warm_hub.is_shutting_down() {
-                    return;
+                while rx.changed().await.is_ok() {
+                    if theme_hub.is_shutting_down() {
+                        break;
+                    }
+                    let preference = rx.borrow_and_update().clone();
+                    for label in [MAIN_WINDOW_LABEL, JENKINS_WINDOW_LABEL] {
+                        if let Some(window) = theme_handle.get_webview_window(label)
+                            && let Err(error) =
+                                desktop_theme::apply_preference(&window, &preference)
+                        {
+                            runtime_log::warn("desktop.theme_failed", error);
+                        }
+                    }
                 }
-                let prefs = warm_hub.snapshot().await.preferences;
-                let _ = ensure_island_window(
-                    &warm_handle,
-                    &warm_hub,
-                    &warm_tracker,
-                    &warm_base_url,
-                    &warm_token,
-                    &prefs,
-                )
-                .await;
             });
+        }
+
+        // Launch and dock Dynamic Island immediately as the primary desktop mode.
+        if initial_snapshot.active && !hub.is_shutting_down() {
+            let prefs = initial_snapshot.preferences.clone();
+            match ensure_island_window(&handle, &hub, &tracker, &base_url, &token, &prefs).await {
+                Ok(island) => {
+                    let (w, h) = default_collapsed_logical_size(prefs.edge);
+                    *tracker.logical_size.lock().await = (w, h);
+                    position_island_window(
+                        &island,
+                        &tracker,
+                        prefs.edge,
+                        prefs.offset_ratio,
+                        w,
+                        h,
+                        true,
+                    );
+                    hub.set_desktop_island_visible(true);
+                }
+                Err(error) => {
+                    runtime_log::error("island.startup_failed", error);
+                    hub.set_desktop_island_visible(false);
+                    {
+                        let mut state = hub.state.write().await;
+                        state.active = false;
+                        state.expanded = false;
+                    }
+                    // Fallback to opening Settings window if the Island overlay fails to build.
+                    let theme_pref = theme_changes.borrow().clone();
+                    let _ = ensure_and_show_settings_window(
+                        &handle,
+                        &base_url,
+                        &token,
+                        &theme_pref,
+                        None,
+                        None,
+                    );
+                }
+            }
         }
 
         // Keep the visible island pinned on the absolute highest Z-order layer.
@@ -555,14 +665,9 @@ pub fn spawn_desktop_island_controller(
                 break;
             }
             match command {
-                IslandCommand::SetMode {
-                    active,
-                    restore_main: _,
-                } => {
+                IslandCommand::SetMode { active } => {
                     if active {
                         let prefs = hub.snapshot().await.preferences;
-                        // Strict mutual exclusion: hide desktop main window before showing Island.
-                        hide_main_window(&handle);
                         match ensure_island_window(
                             &handle, &hub, &tracker, &base_url, &token, &prefs,
                         )
@@ -585,12 +690,9 @@ pub fn spawn_desktop_island_controller(
                             Err(error) => {
                                 runtime_log::error("island.open_failed", error);
                                 hub.set_desktop_island_visible(false);
-                                {
-                                    let mut state = hub.state.write().await;
-                                    state.active = false;
-                                    state.expanded = false;
-                                }
-                                restore_main_window(&handle);
+                                let mut state = hub.state.write().await;
+                                state.active = false;
+                                state.expanded = false;
                             }
                         }
                     } else {
@@ -598,8 +700,6 @@ pub fn spawn_desktop_island_controller(
                         if let Some(island) = handle.get_webview_window(ISLAND_WINDOW_LABEL) {
                             hide_island_window(&island);
                         }
-                        // Strict mutual exclusion: exiting Island always restores desktop main window.
-                        restore_main_window(&handle);
                     }
                 }
                 IslandCommand::UpdatePreferences(prefs) => {
@@ -623,6 +723,20 @@ pub fn spawn_desktop_island_controller(
                             h,
                             false,
                         );
+                    }
+                }
+                IslandCommand::SetJenkinsEnabled(enabled) => {
+                    crate::sync_tray_menu(&handle, enabled);
+                    if !enabled {
+                        let close_handle = handle.clone();
+                        let _ = handle.run_on_main_thread(move || {
+                            if let Some(window) =
+                                close_handle.get_webview_window(JENKINS_WINDOW_LABEL)
+                            {
+                                hide_island_window(&window);
+                                let _ = window.destroy();
+                            }
+                        });
                     }
                 }
                 IslandCommand::SetLayout {
@@ -664,19 +778,136 @@ pub fn spawn_desktop_island_controller(
                         });
                     }
                 }
-                IslandCommand::OpenMain {
-                    service: _,
-                    keep_island: _,
-                } => {
-                    hub.set_desktop_island_visible(false);
-                    if let Some(island) = handle.get_webview_window(ISLAND_WINDOW_LABEL) {
-                        hide_island_window(&island);
+                IslandCommand::OpenSettings { view, service } => {
+                    let theme_pref = theme_changes.borrow().clone();
+                    if let Err(error) = ensure_and_show_settings_window(
+                        &handle,
+                        &base_url,
+                        &token,
+                        &theme_pref,
+                        view.as_deref(),
+                        service.as_deref(),
+                    ) {
+                        runtime_log::error("desktop.settings_open_failed", error);
                     }
-                    restore_main_window(&handle);
+                }
+                IslandCommand::OpenJenkins => {
+                    let theme_pref = theme_changes.borrow().clone();
+                    if let Err(error) =
+                        ensure_and_show_jenkins_window(&handle, &base_url, &token, &theme_pref)
+                    {
+                        runtime_log::error("desktop.jenkins_open_failed", error);
+                    }
                 }
             }
         }
     });
+}
+
+fn ensure_and_show_settings_window(
+    handle: &AppHandle,
+    base_url: &str,
+    token: &str,
+    theme_preference: &str,
+    view: Option<&str>,
+    service: Option<&str>,
+) -> anyhow::Result<()> {
+    if let Some(existing) = handle.get_webview_window(MAIN_WINDOW_LABEL) {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    let url = build_settings_url(base_url, token, view, service)
+        .parse()
+        .map_err(|error| anyhow::anyhow!("invalid settings URL: {error}"))?;
+    let window_builder =
+        WebviewWindowBuilder::new(handle, MAIN_WINDOW_LABEL, WebviewUrl::External(url))
+            .title("Service Console 设置")
+            .inner_size(1180.0, 760.0)
+            .min_inner_size(880.0, 600.0)
+            .theme(desktop_theme::preferred_theme(theme_preference))
+            .visible(false);
+    #[cfg(target_os = "macos")]
+    let window_builder = window_builder.title_bar_style(tauri::TitleBarStyle::Transparent);
+    let window = window_builder.build()?;
+    desktop_theme::apply_preference(&window, theme_preference)?;
+
+    let event_window = window.clone();
+    let close_handle = handle.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::ThemeChanged(theme) => {
+            if let Err(error) = desktop_theme::apply_chrome(&event_window, *theme) {
+                runtime_log::warn("desktop.theme_failed", error);
+            }
+        }
+        WindowEvent::CloseRequested { api, .. } => {
+            if crate::is_desktop_exiting(&close_handle) {
+                return;
+            }
+            api.prevent_close();
+            let _ = event_window.hide();
+            runtime_log::info("desktop.settings_hidden", "settings window hidden");
+        }
+        _ => {}
+    });
+
+    let _ = window.show();
+    let _ = window.set_focus();
+    Ok(())
+}
+
+fn ensure_and_show_jenkins_window(
+    handle: &AppHandle,
+    base_url: &str,
+    token: &str,
+    theme_preference: &str,
+) -> anyhow::Result<()> {
+    if let Some(existing) = handle.get_webview_window(JENKINS_WINDOW_LABEL) {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    let url = format!("{base_url}jenkins?token={token}")
+        .parse()
+        .map_err(|error| anyhow::anyhow!("invalid jenkins URL: {error}"))?;
+    let window_builder =
+        WebviewWindowBuilder::new(handle, JENKINS_WINDOW_LABEL, WebviewUrl::External(url))
+            .title("Jenkins 工作台 — Service Console")
+            .inner_size(1280.0, 820.0)
+            .min_inner_size(900.0, 600.0)
+            .theme(desktop_theme::preferred_theme(theme_preference))
+            .visible(false);
+    #[cfg(target_os = "macos")]
+    let window_builder = window_builder.title_bar_style(tauri::TitleBarStyle::Transparent);
+    let window = window_builder.build()?;
+    desktop_theme::apply_preference(&window, theme_preference)?;
+
+    let event_window = window.clone();
+    let close_handle = handle.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::ThemeChanged(theme) => {
+            if let Err(error) = desktop_theme::apply_chrome(&event_window, *theme) {
+                runtime_log::warn("desktop.theme_failed", error);
+            }
+        }
+        WindowEvent::CloseRequested { api, .. } => {
+            if crate::is_desktop_exiting(&close_handle) {
+                return;
+            }
+            api.prevent_close();
+            let _ = event_window.hide();
+            runtime_log::info("desktop.jenkins_hidden", "jenkins window hidden");
+        }
+        _ => {}
+    });
+
+    let _ = window.show();
+    let _ = window.set_focus();
+    Ok(())
 }
 
 pub fn hide_island_window(window: &WebviewWindow) {
@@ -687,27 +918,6 @@ pub fn hide_island_window(window: &WebviewWindow) {
         unsafe {
             ShowWindow(hwnd.0, SW_HIDE);
         }
-    }
-}
-
-fn hide_main_window(handle: &AppHandle) {
-    if let Some(main) = handle.get_webview_window(MAIN_WINDOW_LABEL) {
-        let _ = main.hide();
-        #[cfg(windows)]
-        if let Ok(hwnd) = main.hwnd() {
-            use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
-            unsafe {
-                ShowWindow(hwnd.0, SW_HIDE);
-            }
-        }
-    }
-}
-
-fn restore_main_window(handle: &AppHandle) {
-    if let Some(main) = handle.get_webview_window(MAIN_WINDOW_LABEL) {
-        let _ = main.unminimize();
-        let _ = main.show();
-        let _ = main.set_focus();
     }
 }
 
@@ -981,7 +1191,6 @@ async fn ensure_island_window(
     let event_window = window.clone();
     let event_tracker = tracker.clone();
     let event_hub = Arc::clone(hub);
-    let event_handle = handle.clone();
     window.on_window_event(move |event| {
         if event_hub.is_shutting_down() {
             return;
@@ -1038,10 +1247,9 @@ async fn ensure_island_window(
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 hide_island_window(&event_window);
-                restore_main_window(&event_handle);
                 let close_hub = Arc::clone(&event_hub);
                 tauri::async_runtime::spawn(async move {
-                    close_hub.set_mode(false, true).await;
+                    close_hub.set_mode(false, false).await;
                 });
             }
             _ => {}
@@ -1149,27 +1357,64 @@ mod tests {
         assert_eq!(mid, (88, 13));
     }
 
+    #[test]
+    fn settings_url_encodes_service_and_view_hash() {
+        assert_eq!(
+            build_settings_url("http://127.0.0.1:4321/", "tok", None, None),
+            "http://127.0.0.1:4321/?token=tok"
+        );
+        assert_eq!(
+            build_settings_url("http://127.0.0.1:4321/", "tok", Some("general"), None),
+            "http://127.0.0.1:4321/?token=tok"
+        );
+        assert_eq!(
+            build_settings_url(
+                "http://127.0.0.1:4321/",
+                "tok",
+                Some("services"),
+                Some("api.v2")
+            ),
+            "http://127.0.0.1:4321/?token=tok&service=api%2Ev2#services"
+        );
+    }
+
     #[tokio::test]
-    async fn island_and_main_window_remain_strictly_mutually_exclusive() {
+    async fn island_stays_active_as_primary_mode_when_opening_settings_or_jenkins() {
         let dir = tempfile::tempdir().unwrap();
         let store = UiPreferencesStore::new(dir.path());
         let hub = IslandHub::new(store);
+        let mut rx = hub.attach_desktop().await;
 
-        let updated = hub
-            .update_preferences(IslandPreferencesPatch {
-                hide_main_window: Some(false),
-                ..Default::default()
-            })
-            .await
-            .unwrap();
-        assert!(updated.preferences.hide_main_window);
+        // Desktop attachment immediately activates Dynamic Island as primary mode.
+        let initial = hub.snapshot().await;
+        assert!(initial.desktop_supported);
+        assert!(initial.active);
+        assert!(initial.jenkins_enabled);
 
-        let active = hub.set_mode(true, true).await;
-        assert!(active.active);
+        // Opening settings keeps Island active and emits OpenSettings command.
+        let after_settings = hub
+            .open_settings(Some("services".into()), Some("api".into()))
+            .await;
+        assert!(after_settings.active);
+        assert!(matches!(
+            rx.recv().await,
+            Some(IslandCommand::OpenSettings {
+                view: Some(ref v),
+                service: Some(ref s),
+            }) if v == "services" && s == "api"
+        ));
 
-        // Even if a caller passes keep_island=true, opening main must exit Island mode.
-        let returned = hub.open_main(Some("api".into()), true).await;
-        assert!(!returned.active);
-        assert!(!returned.expanded);
+        // Opening Jenkins keeps Island active while enabled, and fails when disabled.
+        let after_jenkins = hub.open_jenkins().await.unwrap();
+        assert!(after_jenkins.active);
+        assert!(matches!(rx.recv().await, Some(IslandCommand::OpenJenkins)));
+
+        let disabled = hub.set_jenkins_enabled(false).await.unwrap();
+        assert!(!disabled.jenkins_enabled);
+        assert!(matches!(
+            rx.recv().await,
+            Some(IslandCommand::SetJenkinsEnabled(false))
+        ));
+        assert!(hub.open_jenkins().await.is_err());
     }
 }

@@ -57,7 +57,7 @@ pub struct IslandPreferences {
     pub hover_delay_ms: u64,
     #[serde(default = "default_true")]
     pub auto_expand_on_failure: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub hide_main_window: bool,
     #[serde(default = "default_true")]
     pub show_compact_dots: bool,
@@ -70,7 +70,7 @@ impl Default for IslandPreferences {
             offset_ratio: default_offset_ratio(),
             hover_delay_ms: default_hover_delay_ms(),
             auto_expand_on_failure: true,
-            hide_main_window: true,
+            hide_main_window: false,
             show_compact_dots: true,
         }
     }
@@ -84,8 +84,8 @@ impl IslandPreferences {
             default_offset_ratio()
         };
         self.hover_delay_ms = self.hover_delay_ms.min(1_000);
-        // Dynamic Island mode and desktop main window are strictly mutually exclusive.
-        self.hide_main_window = true;
+        // Dynamic Island is the always-docked primary mode; Settings/Jenkins windows coexist with it.
+        self.hide_main_window = false;
         self
     }
 }
@@ -125,14 +125,18 @@ impl IslandPreferencesPatch {
         if let Some(auto_expand_on_failure) = self.auto_expand_on_failure {
             next.auto_expand_on_failure = auto_expand_on_failure;
         }
-        if self.hide_main_window.is_some() {
-            next.hide_main_window = true;
-        }
+        let _ = self.hide_main_window;
         if let Some(show_compact_dots) = self.show_compact_dots {
             next.show_compact_dots = show_compact_dots;
         }
         Ok(next.normalized())
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UiPreferencesSnapshot {
+    pub theme: String,
+    pub jenkins_enabled: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -143,10 +147,12 @@ struct PreferencesFile {
     theme: String,
     #[serde(default)]
     island: IslandPreferences,
+    #[serde(default = "default_true")]
+    jenkins_enabled: bool,
 }
 
 fn version() -> u32 {
-    2
+    3
 }
 fn default_theme() -> String {
     "system".into()
@@ -179,6 +185,7 @@ impl UiPreferencesStore {
                 version: version(),
                 theme: default_theme(),
                 island: IslandPreferences::default(),
+                jenkins_enabled: true,
             })
     }
 
@@ -190,6 +197,14 @@ impl UiPreferencesStore {
         encoded.push(b'\n');
         fs::write(&self.path, encoded)?;
         Ok(())
+    }
+
+    pub fn load_ui_preferences(&self) -> UiPreferencesSnapshot {
+        let file = self.load_file();
+        UiPreferencesSnapshot {
+            theme: file.theme,
+            jenkins_enabled: file.jenkins_enabled,
+        }
     }
 
     pub fn load_theme(&self) -> String {
@@ -206,6 +221,18 @@ impl UiPreferencesStore {
         file.version = version();
         file.theme = theme.into();
         self.save_file(&file)
+    }
+
+    pub fn load_jenkins_enabled(&self) -> bool {
+        self.load_file().jenkins_enabled
+    }
+
+    pub fn save_jenkins_enabled(&self, enabled: bool) -> AppResult<bool> {
+        let mut file = self.load_file();
+        file.version = version();
+        file.jenkins_enabled = enabled;
+        self.save_file(&file)?;
+        Ok(enabled)
     }
 
     pub fn load_island(&self) -> IslandPreferences {
@@ -228,11 +255,11 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn preserves_theme_and_island_preferences_across_updates() {
+    fn preserves_theme_island_and_jenkins_preferences_across_updates() {
         let directory = tempdir().unwrap();
         let store = UiPreferencesStore::new(directory.path());
 
-        // Legacy v1 file with only theme still loads default island settings.
+        // Legacy v1 file with only theme still loads default island & jenkins settings.
         fs::write(
             directory.path().join("ui-preferences.json"),
             r#"{"version":1,"theme":"dark"}"#,
@@ -240,26 +267,31 @@ mod tests {
         .unwrap();
         assert_eq!(store.load_theme(), "dark");
         assert_eq!(store.load_island(), IslandPreferences::default());
+        assert!(store.load_jenkins_enabled());
 
         let updated = IslandPreferences {
             edge: IslandEdge::Right,
             offset_ratio: 0.25,
             hover_delay_ms: 150,
             auto_expand_on_failure: false,
-            hide_main_window: false,
+            hide_main_window: true,
             show_compact_dots: true,
         };
         let expected = IslandPreferences {
-            hide_main_window: true,
+            hide_main_window: false,
             ..updated.clone()
         };
         store.save_island(&updated).unwrap();
         assert_eq!(store.load_theme(), "dark");
         assert_eq!(store.load_island(), expected);
 
+        store.save_jenkins_enabled(false).unwrap();
+        assert!(!store.load_jenkins_enabled());
+
         store.save_theme("light").unwrap();
         assert_eq!(store.load_theme(), "light");
         assert_eq!(store.load_island(), expected);
+        assert!(!store.load_jenkins_enabled());
     }
 
     #[test]
@@ -293,5 +325,6 @@ mod tests {
         assert_eq!(patched.offset_ratio, 0.4);
         assert_eq!(patched.hover_delay_ms, 0);
         assert!(patched.auto_expand_on_failure);
+        assert!(!patched.hide_main_window);
     }
 }

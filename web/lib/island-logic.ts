@@ -10,7 +10,7 @@ export const DEFAULT_ISLAND_PREFERENCES: IslandPreferences = {
   offset_ratio: 0.5,
   hover_delay_ms: 220,
   auto_expand_on_failure: true,
-  hide_main_window: true,
+  hide_main_window: false,
   show_compact_dots: true,
 };
 

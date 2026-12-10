@@ -2,8 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createApiClient, tokenFromSearch } from "./api-client";
 import {
-  extractPorts,
-  extractProcesses,
   extractServices,
   formatBytes,
   formatDuration,
@@ -12,12 +10,10 @@ import {
   mergeLogEntries,
   nextCopyName,
   normalizeLogEntry,
-  normalizeProcessCandidate,
   normalizeService,
   parseEnvironment,
   sanitizeTerminalMessage,
   serializeEnvironment,
-  serviceInputFromProcess,
 } from "./service-logic";
 import type { NormalizedLogEntry, ServiceState } from "./types";
 
@@ -64,99 +60,6 @@ describe("service normalization", () => {
       },
     }).map((service) => service.name)).toEqual(["worker", "api"]);
     expect(extractServices([{ command: "missing name" }])).toEqual([]);
-  });
-});
-
-describe("port normalization", () => {
-  it("joins command arrays, removes invalid ports and sorts by port then pid", () => {
-    const ports = extractPorts({ ports: [
-      { protocol: "tcp", port: 9000, pid: 8, command: ["python", "app.py"] },
-      { protocol: "udp", local_port: 8000, pid: 9 },
-      { protocol: "tcp", port: 8000, pid: 2 },
-      { port: 0, pid: 1 },
-    ] });
-
-    expect(ports.map(({ port, pid }) => [port, pid])).toEqual([[8000, 2], [8000, 9], [9000, 8]]);
-    expect(ports[2]?.command).toBe("python app.py");
-  });
-});
-
-describe("running process normalization", () => {
-  it("normalizes commands, ports and safe environment from process responses", () => {
-    const process = normalizeProcessCandidate({
-      pid: "42",
-      ppid: 1,
-      create_time: "123.5",
-      started_at: "2026-08-28T00:00:00Z",
-      process_name: "celery",
-      command: "uv run fba celery worker",
-      cwd: "/workspace",
-      username: "developer",
-      ports: [9000, 0, 8000, 9000, 70_000],
-      suggested_name: "QA worker",
-      safe_env: { PYTHONUNBUFFERED: 1 },
-      restorable: true,
-      warnings: ["确认参数"],
-      managed_service: null,
-    });
-
-    expect(process).toMatchObject({
-      pid: 42,
-      parentPid: 1,
-      createTime: 123.5,
-      processName: "celery",
-      command: "uv run fba celery worker",
-      cwd: "/workspace",
-      ports: [8000, 9000],
-      suggestedName: "QA worker",
-      safeEnv: { PYTHONUNBUFFERED: "1" },
-      restorable: true,
-    });
-  });
-
-  it("rejects unexpected command arrays instead of losing argument boundaries", () => {
-    const process = normalizeProcessCandidate({
-      pid: 42,
-      process_name: "python",
-      command: ["python", "app.py", "--label", "hello world"],
-      cwd: "/workspace",
-      safe_env: {},
-      restorable: true,
-      warnings: [],
-    });
-
-    expect(process.command).toBe("");
-    expect(process.restorable).toBe(false);
-    expect(process.warnings).toContain("进程命令格式无效，无法安全恢复参数边界。");
-  });
-
-  it("drops invalid PIDs, marks incomplete candidates unavailable and creates unique service input", () => {
-    expect(extractProcesses({ processes: [
-      { pid: 0, process_name: "invalid", command: "x", cwd: "/tmp", restorable: true },
-      { pid: 8, process_name: "python", command: "", cwd: "/tmp", restorable: true },
-    ] })).toHaveLength(1);
-    expect(extractProcesses({ processes: [
-      { pid: 8, process_name: "python", command: "", cwd: "/tmp", restorable: true },
-    ] })[0]?.restorable).toBe(false);
-
-    const input = serviceInputFromProcess(normalizeProcessCandidate({
-      pid: 9,
-      process_name: "python",
-      command: "python app.py",
-      cwd: "/workspace",
-      suggested_name: "QA worker",
-      safe_env: { PYTHONUNBUFFERED: "1" },
-      restorable: true,
-    }), ["QA-worker"]);
-    expect(input).toEqual({
-      name: "QA-worker-2",
-      group: null,
-      command: "python app.py",
-      cwd: "/workspace",
-      env: { PYTHONUNBUFFERED: "1" },
-      auto_start: false,
-      stop_timeout: 10,
-    });
   });
 });
 
@@ -340,29 +243,48 @@ describe("API client", () => {
     expect(fetchMock.mock.calls[4]?.[0]).toBe("/api/service-groups/%E5%90%8E%E7%AB%AF%2F%E6%A0%B8%E5%BF%83");
   });
 
-  it("lists and reads normalized running processes", async () => {
-    const payload = {
-      pid: 42,
-      ppid: 1,
-      process_name: "python",
-      command: "python app.py",
-      cwd: "/workspace",
-      ports: [8000],
-      safe_env: {},
-      restorable: true,
-      warnings: [],
+  it("updates UI preferences and opens Settings or Jenkins from Dynamic Island", async () => {
+    const islandPayload = {
+      desktop_supported: true,
+      active: true,
+      expanded: false,
+      jenkins_enabled: false,
+      preferences: {
+        edge: "top",
+        offset_ratio: 0.5,
+        hover_delay_ms: 220,
+        auto_expand_on_failure: true,
+        hide_main_window: false,
+        show_compact_dots: true,
+      },
     };
     const fetchMock = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ processes: [payload] }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ process: payload }), { status: 200 }));
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        theme: "dark",
+        jenkins_enabled: false,
+        island: islandPayload,
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ island: islandPayload }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ island: { ...islandPayload, jenkins_enabled: true } }), { status: 200 }));
     const client = createApiClient({ fetch: fetchMock });
 
-    await expect(client.listProcesses("python worker")).resolves.toMatchObject([
-      { pid: 42, command: "python app.py", cwd: "/workspace" },
-    ]);
-    await expect(client.getProcess(42)).resolves.toMatchObject({ pid: 42, processName: "python" });
-    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/processes?query=python+worker");
-    expect(fetchMock.mock.calls[1]?.[0]).toBe("/api/processes/42");
+    await expect(client.updateUiPreferences({ jenkins_enabled: false })).resolves.toMatchObject({
+      theme: "dark",
+      jenkins_enabled: false,
+      island: { active: true, jenkins_enabled: false },
+    });
+    await expect(client.openSettingsFromIsland({ view: "services", service: "api" })).resolves.toMatchObject({
+      active: true,
+    });
+    await expect(client.openJenkinsFromIsland()).resolves.toMatchObject({
+      active: true,
+      jenkins_enabled: true,
+    });
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/ui-preferences");
+    expect(fetchMock.mock.calls[1]?.[0]).toBe("/api/island/open-settings");
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({ view: "services", service: "api" });
+    expect(fetchMock.mock.calls[2]?.[0]).toBe("/api/island/open-jenkins");
   });
 
   it("turns structured HTTP failures into ApiError", async () => {

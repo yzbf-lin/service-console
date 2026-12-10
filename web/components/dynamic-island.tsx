@@ -2,8 +2,11 @@
 
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  Check,
   CheckCircle2,
-  ExternalLink,
+  FolderInput,
   GripHorizontal,
   GripVertical,
   LoaderCircle,
@@ -14,13 +17,17 @@ import {
   Pin,
   PinOff,
   Play,
+  Plus,
   Power,
   RotateCw,
+  Settings,
   Square,
+  Workflow,
   X,
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
+  type FormEvent,
   type PointerEvent as ReactPointerEvent,
   memo,
   useCallback,
@@ -40,6 +47,7 @@ import {
   buildIslandGroupSections,
   computeViewportDockPosition,
   diffServiceTransitions,
+  groupAccentColor,
   isServiceActive,
   isServiceAttention,
   isVerticalEdge,
@@ -65,12 +73,14 @@ import type {
   ServiceGroupAction,
   ServiceLifecycleAction,
   ServiceStatus,
+  ViewId,
 } from "@/lib/types";
 
 export interface DynamicIslandProps {
   surface: "window" | "overlay";
   desktopSupported: boolean;
   active?: boolean;
+  jenkinsEnabled?: boolean;
   services: NormalizedService[];
   groups: string[];
   busyServices: Set<string>;
@@ -83,11 +93,14 @@ export interface DynamicIslandProps {
     action: ServiceGroupAction,
     options?: { activeOnly?: boolean },
   ) => void | Promise<void>;
+  onMoveService?: (service: string, group: string | null, position?: number) => void | Promise<unknown>;
+  onCreateGroup?: (name: string) => void | Promise<unknown>;
   onUpdatePreferences: (patch: IslandPreferencesPatch) => void | Promise<unknown>;
   onLayoutChange?: (expanded: boolean, width: number, height: number) => void | Promise<unknown>;
   onStartNativeDrag?: () => void;
-  onOpenMain?: (service?: string | null) => void;
-  onExitIsland: () => void;
+  onOpenSettings?: (options?: { view?: ViewId | null; service?: string | null }) => void;
+  onOpenJenkins?: () => void;
+  onExitIsland?: () => void;
   onQuitApp?: () => void | Promise<unknown>;
 }
 
@@ -317,141 +330,353 @@ interface IslandServiceRowProps {
   service: NormalizedService;
   busy: boolean;
   uptimeText: string | null;
+  allGroups: readonly string[];
+  editingGroup: boolean;
+  groupPosition: number;
+  groupTotal: number;
   onServiceAction: (name: string, action: ServiceLifecycleAction) => void | Promise<void>;
-  onOpenMain?: (service?: string | null) => void;
+  onViewLogs?: (service: string) => void;
+  onToggleGroupEditor?: (service: string) => void;
+  onAssignGroup?: (service: string, group: string | null, position?: number) => void | Promise<unknown>;
+  onCreateAndAssignGroup?: (service: string, groupName: string) => Promise<string | null>;
 }
 
 const IslandServiceRow = memo(function IslandServiceRow({
   service,
   busy,
   uptimeText,
+  allGroups,
+  editingGroup,
+  groupPosition,
+  groupTotal,
   onServiceAction,
-  onOpenMain,
+  onViewLogs,
+  onToggleGroupEditor,
+  onAssignGroup,
+  onCreateAndAssignGroup,
 }: IslandServiceRowProps) {
+  const [newGroupName, setNewGroupName] = useState("");
+  const [groupFormError, setGroupFormError] = useState("");
+  const [creatingGroup, setCreatingGroup] = useState(false);
+
   const disabled = getServiceActionDisabled(service.status, busy);
   const active = isServiceActive(service);
   const memory = service.memoryBytes !== null
     ? formatBytes(service.memoryBytes)
     : formatPercent(service.memoryPercent);
 
+  const handleCreateGroupSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!onCreateAndAssignGroup || creatingGroup) return;
+    const trimmed = newGroupName.trim();
+    if (!trimmed) {
+      setGroupFormError("请输入分组名");
+      return;
+    }
+    if (trimmed === "未分组") {
+      setGroupFormError("不能使用“未分组”");
+      return;
+    }
+    setCreatingGroup(true);
+    setGroupFormError("");
+    try {
+      const error = await onCreateAndAssignGroup(service.name, trimmed);
+      if (error) {
+        setGroupFormError(error);
+      } else {
+        setNewGroupName("");
+      }
+    } finally {
+      setCreatingGroup(false);
+    }
+  };
+
   return (
     <div
       data-island-service={service.name}
       data-island-status={service.status}
-      className="flex items-center justify-between gap-2.5 px-3 py-2 transition-colors hover:bg-[var(--island-surface-hover)]"
+      className="transition-colors hover:bg-[var(--island-surface-hover)]"
     >
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <StatusBeacon status={service.status} size="sm" />
-          {onOpenMain ? (
+      <div className="flex items-center justify-between gap-2.5 px-3 py-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <StatusBeacon status={service.status} size="sm" />
+            {onViewLogs ? (
+              <button
+                type="button"
+                data-no-drag="true"
+                onClick={() => onViewLogs(service.name)}
+                title={`查看 ${service.name} 实时日志与配置`}
+                className="min-w-0 cursor-pointer truncate text-left text-[12px] font-medium text-[var(--island-ink)] hover:underline"
+              >
+                {service.name}
+              </button>
+            ) : (
+              <span className="min-w-0 truncate text-[12px] font-medium text-[var(--island-ink)]">
+                {service.name}
+              </span>
+            )}
+            {service.status !== "RUNNING" || busy ? (
+              <span
+                className={cn(
+                  "shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-medium",
+                  service.status === "FAILED"
+                    ? "bg-[var(--island-crimson)]/20 text-[#ff8982]"
+                    : service.status === "STARTING" || service.status === "STOPPING" || busy
+                      ? "bg-[var(--island-amber)]/20 text-[#ffc457]"
+                      : "bg-white/[0.07] text-white/55",
+                )}
+              >
+                {busy ? "处理中" : statusLabel(service.status)}
+              </span>
+            ) : null}
+          </div>
+
+          <p className="mt-0.5 flex items-center gap-2 truncate pl-4 font-mono text-[10px] tabular-nums text-[var(--island-ink-muted)]">
+            {service.status === "FAILED" ? (
+              <span className="truncate text-[#ff8982]/90">
+                {service.lastError || (service.exitCode !== null ? `退出码 ${service.exitCode}` : "运行异常")}
+              </span>
+            ) : active ? (
+              <>
+                <span>PID {service.pid ?? "—"}</span>
+                <span>CPU {formatPercent(service.cpuPercent)}</span>
+                <span>{memory}</span>
+                {uptimeText ? <span className="truncate">{uptimeText}</span> : null}
+              </>
+            ) : (
+              <span className="truncate">{service.command || "已停止"}</span>
+            )}
+          </p>
+        </div>
+
+        {/* Quick service control actions */}
+        <div className="flex shrink-0 items-center gap-1">
+          {onAssignGroup && onToggleGroupEditor ? (
             <button
               type="button"
               data-no-drag="true"
-              onClick={() => onOpenMain(service.name)}
-              title={`在主控制台中查看 ${service.name}`}
-              className="min-w-0 truncate text-left text-[12px] font-medium text-[var(--island-ink)] hover:underline"
-            >
-              {service.name}
-            </button>
-          ) : (
-            <span className="min-w-0 truncate text-[12px] font-medium text-[var(--island-ink)]">
-              {service.name}
-            </span>
-          )}
-          {service.status !== "RUNNING" || busy ? (
-            <span
+              data-island-action="edit-group"
+              disabled={busy}
+              aria-expanded={editingGroup}
+              aria-label={`调整 ${service.name} 分组`}
+              title={`调整 ${service.name} 分组`}
+              onClick={() => {
+                setGroupFormError("");
+                onToggleGroupEditor(service.name);
+              }}
               className={cn(
-                "shrink-0 rounded-full px-1.5 py-0.5 text-[9px] font-medium",
-                service.status === "FAILED"
-                  ? "bg-[var(--island-crimson)]/20 text-[#ff8982]"
-                  : service.status === "STARTING" || service.status === "STOPPING" || busy
-                    ? "bg-[var(--island-amber)]/20 text-[#ffc457]"
-                    : "bg-white/[0.07] text-white/55",
+                "grid size-6 cursor-pointer place-items-center rounded-full transition-colors disabled:opacity-35",
+                editingGroup
+                  ? "bg-white/20 text-white"
+                  : "text-white/45 hover:bg-white/10 hover:text-white",
               )}
             >
-              {busy ? "处理中" : statusLabel(service.status)}
-            </span>
+              <FolderInput className="size-3" />
+            </button>
+          ) : null}
+
+          {active || service.status === "FAILED" ? (
+            <button
+              type="button"
+              data-no-drag="true"
+              data-island-action="restart"
+              disabled={disabled.restart}
+              aria-label={`重启 ${service.name}`}
+              title={`快速重启 ${service.name}`}
+              onClick={() => void onServiceAction(service.name, "restart")}
+              className={cn(
+                "inline-flex h-6 cursor-pointer items-center gap-1 rounded-full px-2 text-[10px] font-medium transition-colors disabled:opacity-35",
+                service.status === "FAILED"
+                  ? "bg-[var(--island-crimson)]/20 text-[#ff8982] hover:bg-[var(--island-crimson)]/35"
+                  : "bg-white/10 text-white/90 hover:bg-white/18",
+              )}
+            >
+              <RotateCw className={cn("size-3", (busy || service.status === "STARTING" || service.status === "STOPPING") && "animate-spin")} />
+              <span>重启</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-no-drag="true"
+              data-island-action="start"
+              disabled={disabled.start}
+              aria-label={`启动 ${service.name}`}
+              title={`启动 ${service.name}`}
+              onClick={() => void onServiceAction(service.name, "start")}
+              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full bg-[var(--island-emerald)]/18 px-2.5 text-[10px] font-medium text-[#6ee787] transition-colors hover:bg-[var(--island-emerald)]/30 disabled:opacity-35"
+            >
+              <Play className="size-3" />
+              <span>启动</span>
+            </button>
+          )}
+
+          {active ? (
+            <button
+              type="button"
+              data-no-drag="true"
+              data-island-action="stop"
+              disabled={disabled.stop}
+              aria-label={`停止 ${service.name}`}
+              title={`停止 ${service.name}`}
+              onClick={() => void onServiceAction(service.name, "stop")}
+              className="grid size-6 cursor-pointer place-items-center rounded-full bg-white/[0.06] text-white/65 transition-colors hover:bg-[var(--island-crimson)]/25 hover:text-[#ff7b72] disabled:opacity-35"
+            >
+              <Square className="size-2.5" />
+            </button>
           ) : null}
         </div>
-
-        <p className="mt-0.5 flex items-center gap-2 truncate pl-4 font-mono text-[10px] tabular-nums text-[var(--island-ink-muted)]">
-          {service.status === "FAILED" ? (
-            <span className="truncate text-[#ff8982]/90">
-              {service.lastError || (service.exitCode !== null ? `退出码 ${service.exitCode}` : "运行异常")}
-            </span>
-          ) : active ? (
-            <>
-              <span>PID {service.pid ?? "—"}</span>
-              <span>CPU {formatPercent(service.cpuPercent)}</span>
-              <span>{memory}</span>
-              {uptimeText ? <span className="truncate">{uptimeText}</span> : null}
-            </>
-          ) : (
-            <span className="truncate">{service.command || "已停止"}</span>
-          )}
-        </p>
       </div>
 
-      {/* Quick service control actions */}
-      <div className="flex shrink-0 items-center gap-1">
-        {active || service.status === "FAILED" ? (
-          <button
-            type="button"
-            data-no-drag="true"
-            data-island-action="restart"
-            disabled={disabled.restart}
-            aria-label={`重启 ${service.name}`}
-            title={`快速重启 ${service.name}`}
-            onClick={() => void onServiceAction(service.name, "restart")}
-            className={cn(
-              "inline-flex h-6 cursor-pointer items-center gap-1 rounded-full px-2 text-[10px] font-medium transition-colors disabled:opacity-35",
-              service.status === "FAILED"
-                ? "bg-[var(--island-crimson)]/20 text-[#ff8982] hover:bg-[var(--island-crimson)]/35"
-                : "bg-white/10 text-white/90 hover:bg-white/18",
-            )}
-          >
-            <RotateCw className={cn("size-3", (busy || service.status === "STARTING" || service.status === "STOPPING") && "animate-spin")} />
-            <span>重启</span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            data-no-drag="true"
-            data-island-action="start"
-            disabled={disabled.start}
-            aria-label={`启动 ${service.name}`}
-            title={`启动 ${service.name}`}
-            onClick={() => void onServiceAction(service.name, "start")}
-            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full bg-[var(--island-emerald)]/18 px-2.5 text-[10px] font-medium text-[#6ee787] transition-colors hover:bg-[var(--island-emerald)]/30 disabled:opacity-35"
-          >
-            <Play className="size-3" />
-            <span>启动</span>
-          </button>
-        )}
+      {/* Inline group adjustment drawer: stays strictly inside the Island hover bounds */}
+      {editingGroup && onAssignGroup ? (
+        <div
+          data-no-drag="true"
+          data-island-group-editor={service.name}
+          className="border-t border-white/[0.06] bg-black/30 px-3 py-2"
+        >
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <span className="text-[10px] font-medium text-white/65">调整分组</span>
+            <div className="flex items-center gap-1">
+              {groupTotal > 1 ? (
+                <>
+                  <button
+                    type="button"
+                    data-no-drag="true"
+                    disabled={busy || groupPosition <= 0}
+                    aria-label={`将 ${service.name} 在组内上移`}
+                    title="组内上移"
+                    onClick={() => void onAssignGroup(service.name, service.group, groupPosition - 1)}
+                    className="grid size-5 cursor-pointer place-items-center rounded bg-white/[0.06] text-white/70 transition-colors hover:bg-white/14 hover:text-white disabled:opacity-30"
+                  >
+                    <ArrowUp className="size-2.5" />
+                  </button>
+                  <button
+                    type="button"
+                    data-no-drag="true"
+                    disabled={busy || groupPosition >= groupTotal - 1}
+                    aria-label={`将 ${service.name} 在组内下移`}
+                    title="组内下移"
+                    onClick={() => void onAssignGroup(service.name, service.group, groupPosition + 1)}
+                    className="grid size-5 cursor-pointer place-items-center rounded bg-white/[0.06] text-white/70 transition-colors hover:bg-white/14 hover:text-white disabled:opacity-30"
+                  >
+                    <ArrowDown className="size-2.5" />
+                  </button>
+                </>
+              ) : null}
+              <button
+                type="button"
+                data-no-drag="true"
+                aria-label="收起分组调整"
+                onClick={() => onToggleGroupEditor?.(service.name)}
+                className="grid size-5 cursor-pointer place-items-center rounded text-white/45 transition-colors hover:bg-white/10 hover:text-white"
+              >
+                <X className="size-2.5" />
+              </button>
+            </div>
+          </div>
 
-        {active ? (
-          <button
-            type="button"
-            data-no-drag="true"
-            data-island-action="stop"
-            disabled={disabled.stop}
-            aria-label={`停止 ${service.name}`}
-            title={`停止 ${service.name}`}
-            onClick={() => void onServiceAction(service.name, "stop")}
-            className="grid size-6 cursor-pointer place-items-center rounded-full bg-white/[0.06] text-white/65 transition-colors hover:bg-[var(--island-crimson)]/25 hover:text-[#ff7b72] disabled:opacity-35"
-          >
-            <Square className="size-2.5" />
-          </button>
-        ) : null}
-      </div>
+          <div className="flex flex-wrap items-center gap-1" role="group" aria-label={`为 ${service.name} 选择分组`}>
+            <button
+              type="button"
+              data-no-drag="true"
+              disabled={busy}
+              aria-pressed={service.group === null}
+              onClick={() => void onAssignGroup(service.name, null)}
+              className={cn(
+                "inline-flex h-6 cursor-pointer items-center gap-1 rounded-full px-2 text-[10px] font-medium transition-colors disabled:opacity-40",
+                service.group === null
+                  ? "bg-white text-[#050507]"
+                  : "bg-white/[0.07] text-white/75 hover:bg-white/15 hover:text-white",
+              )}
+            >
+              {service.group === null ? <Check className="size-2.5" /> : null}
+              <span>未分组</span>
+            </button>
+            {allGroups.map((group) => {
+              const selected = service.group === group;
+              return (
+                <button
+                  key={group}
+                  type="button"
+                  data-no-drag="true"
+                  disabled={busy}
+                  aria-pressed={selected}
+                  onClick={() => void onAssignGroup(service.name, group)}
+                  className={cn(
+                    "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-full px-2 text-[10px] font-medium transition-colors disabled:opacity-40",
+                    selected
+                      ? "bg-white text-[#050507]"
+                      : "bg-white/[0.07] text-white/75 hover:bg-white/15 hover:text-white",
+                  )}
+                >
+                  {selected ? (
+                    <Check className="size-2.5" />
+                  ) : (
+                    <span
+                      className="size-1.5 rounded-full"
+                      style={{ backgroundColor: groupAccentColor(group) }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="max-w-[140px] truncate">{group}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {onCreateAndAssignGroup ? (
+            <form
+              className="mt-2 flex items-center gap-1.5"
+              onSubmit={(event) => void handleCreateGroupSubmit(event)}
+            >
+              <input
+                type="text"
+                data-no-drag="true"
+                value={newGroupName}
+                maxLength={80}
+                disabled={busy || creatingGroup}
+                aria-label="新建分组名称"
+                placeholder="新建分组并移入…"
+                onChange={(event) => {
+                  setNewGroupName(event.target.value);
+                  setGroupFormError("");
+                }}
+                className="h-6 min-w-0 flex-1 rounded-full border border-white/12 bg-white/[0.06] px-2.5 text-[10px] text-white placeholder:text-white/35 outline-none focus:border-white/30"
+              />
+              <button
+                type="submit"
+                data-no-drag="true"
+                disabled={busy || creatingGroup || !newGroupName.trim()}
+                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full bg-white/14 px-2.5 text-[10px] font-medium text-white transition-colors hover:bg-white/22 disabled:opacity-35"
+              >
+                {creatingGroup ? <LoaderCircle className="size-2.5 animate-spin" /> : <Plus className="size-2.5" />}
+                <span>移入</span>
+              </button>
+            </form>
+          ) : null}
+
+          {groupFormError ? (
+            <p className="mt-1 text-[9px] text-[#ff8982]" role="alert">{groupFormError}</p>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }, (prev, next) => (
   prev.busy === next.busy
   && prev.uptimeText === next.uptimeText
+  && prev.allGroups === next.allGroups
+  && prev.editingGroup === next.editingGroup
+  && prev.groupPosition === next.groupPosition
+  && prev.groupTotal === next.groupTotal
   && prev.onServiceAction === next.onServiceAction
-  && prev.onOpenMain === next.onOpenMain
+  && prev.onViewLogs === next.onViewLogs
+  && prev.onToggleGroupEditor === next.onToggleGroupEditor
+  && prev.onAssignGroup === next.onAssignGroup
+  && prev.onCreateAndAssignGroup === next.onCreateAndAssignGroup
   && prev.service.name === next.service.name
+  && prev.service.group === next.service.group
   && prev.service.status === next.service.status
   && prev.service.pid === next.service.pid
   && prev.service.cpuPercent === next.service.cpuPercent
@@ -518,6 +743,7 @@ export function DynamicIsland({
   surface,
   desktopSupported,
   active = true,
+  jenkinsEnabled = true,
   services,
   groups,
   busyServices,
@@ -526,10 +752,13 @@ export function DynamicIsland({
   preferences,
   onServiceAction,
   onGroupAction,
+  onMoveService,
+  onCreateGroup,
   onUpdatePreferences,
   onLayoutChange,
   onStartNativeDrag,
-  onOpenMain,
+  onOpenSettings,
+  onOpenJenkins,
   onExitIsland,
   onQuitApp,
 }: DynamicIslandProps) {
@@ -538,6 +767,7 @@ export function DynamicIsland({
   const [pinned, setPinned] = useState(false);
   const [confirmingQuit, setConfirmingQuit] = useState(false);
   const [quitting, setQuitting] = useState(false);
+  const [editingGroupService, setEditingGroupService] = useState<string | null>(null);
   const [scope, setScope] = useState<IslandScope>("active");
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
   const [rotationIndex, setRotationIndex] = useState(0);
@@ -588,7 +818,7 @@ export function DynamicIsland({
   } | null>(null);
   const suppressNextClickRef = useRef(false);
 
-  const expanded = hoverPhase === "expanded" || pinned || confirmingQuit;
+  const expanded = hoverPhase === "expanded" || pinned || confirmingQuit || editingGroupService !== null;
   const prehovered = !expanded && hoverPhase === "prehover";
   const showingAlertPeek = !expanded && alertPeek !== null;
   const verticalCollapsed = isVerticalEdge(preferences.edge) && !expanded && !showingAlertPeek;
@@ -634,6 +864,7 @@ export function DynamicIsland({
       setPinned(false);
       setConfirmingQuit(false);
       setQuitting(false);
+      setEditingGroupService(null);
       setFrozenOrder(null);
       setAlertPeek(null);
     });
@@ -666,7 +897,7 @@ export function DynamicIsland({
     }
   }, [clearHoverTimer, pinned]);
 
-  // Escape cancels quit confirmation first, otherwise collapses / unpins the expanded island.
+  // Escape cancels inline editors/confirmations first, otherwise collapses / unpins the expanded island.
   useEffect(() => {
     if (!expanded && !alertPeek) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -675,8 +906,13 @@ export function DynamicIsland({
           dismissQuitConfirmation();
           return;
         }
+        if (editingGroupService !== null) {
+          setEditingGroupService(null);
+          return;
+        }
         setPinned(false);
         setConfirmingQuit(false);
+        setEditingGroupService(null);
         setAlertPeek(null);
         setHoverPhase("collapsed");
         setFrozenOrder(null);
@@ -684,7 +920,7 @@ export function DynamicIsland({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [alertPeek, confirmingQuit, dismissQuitConfirmation, expanded, quitting]);
+  }, [alertPeek, confirmingQuit, dismissQuitConfirmation, editingGroupService, expanded, quitting]);
 
   // Track real-time service state transitions ("状态跟进").
   useEffect(() => {
@@ -766,6 +1002,32 @@ export function DynamicIsland({
     if (groupFilter === null) return null;
     return allScopeSections.some((section) => section.key === groupFilter) ? groupFilter : null;
   }, [allScopeSections, groupFilter]);
+
+  const allGroups = useMemo(
+    () => [...new Set([
+      ...groups,
+      ...services.map((service) => service.group).filter((group): group is string => Boolean(group)),
+    ])].sort((left, right) => left.localeCompare(right)),
+    [groups, services],
+  );
+
+  const groupPositions = useMemo(() => {
+    const grouped = new Map<string, NormalizedService[]>();
+    for (const service of services) {
+      const key = service.group ?? "__ungrouped__";
+      const list = grouped.get(key) ?? [];
+      list.push(service);
+      grouped.set(key, list);
+    }
+    const positions = new Map<string, { index: number; total: number }>();
+    for (const list of grouped.values()) {
+      list.sort((left, right) => left.sortOrder - right.sortOrder || left.name.localeCompare(right.name));
+      list.forEach((service, index) => {
+        positions.set(service.name, { index, total: list.length });
+      });
+    }
+    return positions;
+  }, [services]);
 
   const visibleSections = useMemo(
     () => buildIslandGroupSections(services, groups, {
@@ -889,7 +1151,7 @@ export function DynamicIsland({
       window.cancelAnimationFrame(rafId);
       observer.disconnect();
     };
-  }, [expanded, scope, effectiveGroupFilter, visibleSections.length, liveTicker, confirmingQuit, socketStatus, updateScrollFades]);
+  }, [expanded, scope, effectiveGroupFilter, visibleSections.length, liveTicker, confirmingQuit, editingGroupService, socketStatus, updateScrollFades]);
 
   // Measure box only in browser overlay mode (native window mode uses discrete profiles above).
   useEffect(() => {
@@ -938,7 +1200,7 @@ export function DynamicIsland({
     hoveredRef.current = false;
     clearHoverTimer();
     setFrozenOrder(null);
-    if (pinned || confirmingQuit) return;
+    if (pinned || confirmingQuit || editingGroupService !== null) return;
 
     if (hoverPhase === "prehover") {
       setHoverPhase((current) => nextHoverPhase(current, "leave"));
@@ -951,7 +1213,7 @@ export function DynamicIsland({
         setHoverPhase((current) => nextHoverPhase(current, "collapse_delay"));
       }, ISLAND_COLLAPSE_GRACE_MS);
     }
-  }, [clearHoverTimer, confirmingQuit, hoverPhase, pinned]);
+  }, [clearHoverTimer, confirmingQuit, editingGroupService, hoverPhase, pinned]);
 
   const handleCollapsedClick = useCallback(() => {
     if (suppressNextClickRef.current) {
@@ -1072,6 +1334,41 @@ export function DynamicIsland({
         setConfirmingQuit(false);
       });
   }, [onQuitApp, quitting]);
+
+  const handleViewLogs = useCallback((serviceName: string) => {
+    onOpenSettings?.({ view: "services", service: serviceName });
+  }, [onOpenSettings]);
+
+  const handleToggleGroupEditor = useCallback((serviceName: string) => {
+    setEditingGroupService((current) => (current === serviceName ? null : serviceName));
+  }, []);
+
+  const handleAssignGroup = useCallback(async (
+    serviceName: string,
+    targetGroup: string | null,
+    position?: number,
+  ) => {
+    if (!onMoveService) return;
+    await onMoveService(serviceName, targetGroup, position);
+    if (position === undefined) {
+      setEditingGroupService((current) => (current === serviceName ? null : current));
+    }
+  }, [onMoveService]);
+
+  const handleCreateAndAssignGroup = useCallback(async (
+    serviceName: string,
+    groupName: string,
+  ): Promise<string | null> => {
+    if (!onCreateGroup || !onMoveService) return null;
+    try {
+      await onCreateGroup(groupName);
+      await onMoveService(serviceName, groupName);
+      setEditingGroupService((current) => (current === serviceName ? null : current));
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }, [onCreateGroup, onMoveService]);
 
   const handleListPointerEnter = useCallback(() => {
     const currentIds = visibleSections.flatMap((section) => section.services.map((service) => service.name));
@@ -1526,16 +1823,30 @@ export function DynamicIsland({
                 >
                   <EdgeIcon edge={preferences.edge} className="size-3.5" />
                 </button>
-                {onOpenMain ? (
+                {jenkinsEnabled && onOpenJenkins ? (
                   <button
                     type="button"
                     data-no-drag="true"
-                    aria-label="返回主控制台"
-                    title="返回主控制台（退出灵动岛模式）"
-                    onClick={() => onOpenMain(null)}
+                    data-island-action="open-jenkins"
+                    aria-label="打开 Jenkins 工作台"
+                    title="打开 Jenkins 工作台（附属能力）"
+                    onClick={onOpenJenkins}
                     className="grid size-6 cursor-pointer place-items-center rounded-full text-white/55 transition-colors hover:bg-white/10 hover:text-white"
                   >
-                    <ExternalLink className="size-3.5" />
+                    <Workflow className="size-3.5" />
+                  </button>
+                ) : null}
+                {onOpenSettings ? (
+                  <button
+                    type="button"
+                    data-no-drag="true"
+                    data-island-action="open-settings"
+                    aria-label="打开设置"
+                    title="打开设置"
+                    onClick={() => onOpenSettings({ view: "general" })}
+                    className="grid size-6 cursor-pointer place-items-center rounded-full text-white/55 transition-colors hover:bg-white/10 hover:text-white"
+                  >
+                    <Settings className="size-3.5" />
                   </button>
                 ) : null}
                 {onQuitApp ? (
@@ -1564,18 +1875,18 @@ export function DynamicIsland({
                       )}
                     </button>
                   </>
-                ) : (
+                ) : onExitIsland ? (
                   <button
                     type="button"
                     data-no-drag="true"
-                    aria-label="退出灵动岛模式"
-                    title="退出灵动岛模式"
+                    aria-label="关闭灵动岛预览"
+                    title="关闭灵动岛预览"
                     onClick={onExitIsland}
                     className="grid size-6 cursor-pointer place-items-center rounded-full text-white/55 transition-colors hover:bg-[var(--island-crimson)]/25 hover:text-[#ff7b72]"
                   >
                     <X className="size-3.5" />
                   </button>
-                )}
+                ) : null}
               </div>
             </header>
 
@@ -1742,7 +2053,7 @@ export function DynamicIsland({
                   </p>
                   <p className="text-[10px] text-[var(--island-ink-muted)]">
                     {services.length === 0
-                      ? "在主控制台中添加服务后即可在此快速启停和重启。"
+                      ? "在设置页添加服务后，即可在此快速启停和调整分组。"
                       : "切换到“全部”即可直接启动已配置的服务。"}
                   </p>
                   {services.length > 0 && scope === "active" ? (
@@ -1754,14 +2065,14 @@ export function DynamicIsland({
                     >
                       查看全部 {services.length} 个服务
                     </button>
-                  ) : onOpenMain ? (
+                  ) : onOpenSettings ? (
                     <button
                       type="button"
                       data-no-drag="true"
-                      onClick={() => onOpenMain(null)}
+                      onClick={() => onOpenSettings({ view: "services" })}
                       className="mt-1 cursor-pointer rounded-full bg-white/12 px-3 py-1 text-[10px] font-medium text-white transition-colors hover:bg-white/20"
                     >
-                      打开主控制台
+                      前往设置添加服务
                     </button>
                   ) : null}
                 </div>
@@ -1846,14 +2157,22 @@ export function DynamicIsland({
                       <div className="divide-y divide-white/[0.05]">
                         {section.services.map((service) => {
                           const uptime = currentUptime(service, now);
+                          const pos = groupPositions.get(service.name) ?? { index: 0, total: 1 };
                           return (
                             <IslandServiceRow
                               key={service.name}
                               service={service}
                               busy={busyServices.has(service.name)}
                               uptimeText={uptime !== null ? formatDuration(uptime) : null}
+                              allGroups={allGroups}
+                              editingGroup={editingGroupService === service.name}
+                              groupPosition={pos.index}
+                              groupTotal={pos.total}
                               onServiceAction={onServiceAction}
-                              onOpenMain={onOpenMain}
+                              onViewLogs={onOpenSettings ? handleViewLogs : undefined}
+                              onToggleGroupEditor={onMoveService ? handleToggleGroupEditor : undefined}
+                              onAssignGroup={onMoveService ? handleAssignGroup : undefined}
+                              onCreateAndAssignGroup={onCreateGroup && onMoveService ? handleCreateAndAssignGroup : undefined}
                             />
                           );
                         })}

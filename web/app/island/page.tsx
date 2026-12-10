@@ -6,7 +6,7 @@ import { MotionConfig } from "motion/react";
 import { DynamicIsland } from "@/components/dynamic-island";
 import { useIsland } from "@/hooks/use-island";
 import { useServices } from "@/hooks/use-services";
-import type { ServiceGroupAction, ServiceLifecycleAction } from "@/lib/types";
+import type { ServiceGroupAction, ServiceLifecycleAction, ViewId } from "@/lib/types";
 
 export default function IslandPage() {
   const [token] = useState(() => (
@@ -28,9 +28,17 @@ export default function IslandPage() {
     pollIntervalMs: 20_000,
     onError: ignoreError,
   });
-  const { runAction, runGroupAction } = serviceState;
+  const { runAction, runGroupAction, assignGroup, createGroup } = serviceState;
   const island = useIsland({ api: serviceState.api, enabled: true });
-  const { syncLayout, startNativeDrag, openMain, setMode, updatePreferences, quitApp } = island;
+  const {
+    syncLayout,
+    startNativeDrag,
+    openSettings,
+    openJenkins,
+    setMode,
+    updatePreferences,
+    quitApp,
+  } = island;
 
   const handleServiceAction = useCallback(async (name: string, action: ServiceLifecycleAction) => {
     try {
@@ -52,6 +60,22 @@ export default function IslandPage() {
     }
   }, [runGroupAction]);
 
+  const handleMoveService = useCallback(async (
+    service: string,
+    group: string | null,
+    position?: number,
+  ) => {
+    try {
+      await assignGroup(service, group, position);
+    } catch {
+      // Failures remain reflected in server snapshot state.
+    }
+  }, [assignGroup]);
+
+  const handleCreateGroup = useCallback(async (name: string) => {
+    await createGroup(name);
+  }, [createGroup]);
+
   const handleLayoutChange = useCallback(
     (expanded: boolean, width: number, height: number) => syncLayout(expanded, width, height),
     [syncLayout],
@@ -61,12 +85,16 @@ export default function IslandPage() {
     void startNativeDrag();
   }, [startNativeDrag]);
 
-  const handleOpenMain = useCallback((service?: string | null) => {
-    void openMain({ service: service ?? null, keepIsland: false });
-  }, [openMain]);
+  const handleOpenSettings = useCallback((options?: { view?: ViewId | null; service?: string | null }) => {
+    void openSettings(options);
+  }, [openSettings]);
+
+  const handleOpenJenkins = useCallback(() => {
+    void openJenkins();
+  }, [openJenkins]);
 
   const handleExitIsland = useCallback(() => {
-    void setMode(false, true);
+    void setMode(false, false);
   }, [setMode]);
 
   const handleQuitApp = useCallback(() => quitApp(), [quitApp]);
@@ -77,6 +105,7 @@ export default function IslandPage() {
         surface={island.desktopSupported ? "window" : "overlay"}
         desktopSupported={island.desktopSupported}
         active={island.active}
+        jenkinsEnabled={island.jenkinsEnabled}
         services={serviceState.services}
         groups={serviceState.groups}
         busyServices={serviceState.busyServices}
@@ -85,10 +114,13 @@ export default function IslandPage() {
         preferences={island.preferences}
         onServiceAction={handleServiceAction}
         onGroupAction={handleGroupAction}
+        onMoveService={handleMoveService}
+        onCreateGroup={handleCreateGroup}
         onUpdatePreferences={updatePreferences}
         onLayoutChange={handleLayoutChange}
         onStartNativeDrag={handleStartNativeDrag}
-        onOpenMain={handleOpenMain}
+        onOpenSettings={handleOpenSettings}
+        onOpenJenkins={handleOpenJenkins}
         onExitIsland={handleExitIsland}
         onQuitApp={island.desktopSupported ? handleQuitApp : undefined}
       />

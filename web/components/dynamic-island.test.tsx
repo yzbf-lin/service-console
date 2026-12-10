@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DynamicIsland, type DynamicIslandProps } from "@/components/dynamic-island";
@@ -38,11 +38,12 @@ function renderIsland(overrides: Partial<DynamicIslandProps> = {}) {
   const props: DynamicIslandProps = {
     surface: "overlay",
     desktopSupported: false,
+    jenkinsEnabled: true,
     services: [
-      makeService("api-gateway", { group: "后端服务", status: "RUNNING", pid: 8001 }),
-      makeService("auth-worker", { group: "后端服务", status: "STOPPED", pid: null }),
-      makeService("web-app", { group: "前端工程", status: "RUNNING", pid: 8002 }),
-      makeService("redis", { group: null, status: "RUNNING", pid: 8003 }),
+      makeService("api-gateway", { group: "后端服务", sortOrder: 0, status: "RUNNING", pid: 8001 }),
+      makeService("auth-worker", { group: "后端服务", sortOrder: 1, status: "STOPPED", pid: null }),
+      makeService("web-app", { group: "前端工程", sortOrder: 0, status: "RUNNING", pid: 8002 }),
+      makeService("redis", { group: null, sortOrder: 0, status: "RUNNING", pid: 8003 }),
     ],
     groups: ["后端服务", "前端工程"],
     busyServices: new Set<string>(),
@@ -51,10 +52,13 @@ function renderIsland(overrides: Partial<DynamicIslandProps> = {}) {
     preferences: { ...DEFAULT_ISLAND_PREFERENCES, hover_delay_ms: 200 },
     onServiceAction: vi.fn(),
     onGroupAction: vi.fn(),
+    onMoveService: vi.fn(),
+    onCreateGroup: vi.fn().mockResolvedValue(undefined),
     onUpdatePreferences: vi.fn(),
     onLayoutChange: vi.fn(),
     onStartNativeDrag: vi.fn(),
-    onOpenMain: vi.fn(),
+    onOpenSettings: vi.fn(),
+    onOpenJenkins: vi.fn(),
     onExitIsland: vi.fn(),
     ...overrides,
   };
@@ -121,6 +125,59 @@ describe("DynamicIsland", () => {
     expect(screen.getByText("auth-worker")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "启动 auth-worker" }));
     expect(props.onServiceAction).toHaveBeenCalledWith("auth-worker", "start");
+  });
+
+  it("supports inline group assignment, group creation, and intra-group reordering without collapsing", async () => {
+    const { props } = renderIsland();
+    fireEvent.click(screen.getByRole("button", { name: /展开灵动岛/ }));
+
+    const shell = screen.getByRole("region", { name: "Service Console 灵动岛" });
+
+    // Open group editor for api-gateway.
+    fireEvent.click(screen.getByRole("button", { name: "调整 api-gateway 分组" }));
+    const editor = screen.getByRole("group", { name: "为 api-gateway 选择分组" });
+    expect(editor).toBeTruthy();
+
+    // Pointer leave should not collapse the Island while group editor is open.
+    fireEvent.pointerLeave(shell);
+    expect(shell.getAttribute("data-island-phase")).toBe("expanded");
+
+    // Reorder down within 后端服务 (api-gateway index 0 -> 1).
+    fireEvent.click(screen.getByRole("button", { name: "将 api-gateway 在组内下移" }));
+    expect(props.onMoveService).toHaveBeenCalledWith("api-gateway", "后端服务", 1);
+
+    // Assign directly to another existing group.
+    fireEvent.click(screen.getByRole("button", { name: "前端工程" }));
+    await waitFor(() => expect(props.onMoveService).toHaveBeenCalledWith("api-gateway", "前端工程", undefined));
+
+    // Re-open editor and create a new group & move into it.
+    fireEvent.click(screen.getByRole("button", { name: "调整 web-app 分组" }));
+    fireEvent.change(screen.getByLabelText("新建分组名称"), { target: { value: "AI 服务" } });
+    fireEvent.click(screen.getByRole("button", { name: "移入" }));
+    await waitFor(() => {
+      expect(props.onCreateGroup).toHaveBeenCalledWith("AI 服务");
+      expect(props.onMoveService).toHaveBeenCalledWith("web-app", "AI 服务");
+    });
+  });
+
+  it("exposes Settings and conditional Jenkins shortcuts and opens service logs on demand", () => {
+    const { props, rerender } = renderIsland({ jenkinsEnabled: true });
+    fireEvent.click(screen.getByRole("button", { name: /展开灵动岛/ }));
+
+    // Clicking service name opens Settings directly on that service's logs view.
+    fireEvent.click(screen.getByRole("button", { name: "api-gateway" }));
+    expect(props.onOpenSettings).toHaveBeenCalledWith({ view: "services", service: "api-gateway" });
+
+    // Header Settings and Jenkins buttons.
+    fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
+    expect(props.onOpenSettings).toHaveBeenCalledWith({ view: "general" });
+
+    fireEvent.click(screen.getByRole("button", { name: "打开 Jenkins 工作台" }));
+    expect(props.onOpenJenkins).toHaveBeenCalledTimes(1);
+
+    // When Jenkins auxiliary module is disabled, its shortcut disappears from Island.
+    rerender(<DynamicIsland {...props} jenkinsEnabled={false} />);
+    expect(screen.queryByRole("button", { name: "打开 Jenkins 工作台" })).toBeNull();
   });
 
   it("tracks failure transitions while collapsed with an auto-peek quick restart bar", () => {
@@ -195,8 +252,8 @@ describe("DynamicIsland", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /展开灵动岛/ }));
 
-    fireEvent.click(screen.getByRole("button", { name: "返回主控制台" }));
-    expect(props.onOpenMain).toHaveBeenCalledWith(null);
+    fireEvent.click(screen.getByRole("button", { name: "打开设置" }));
+    expect(props.onOpenSettings).toHaveBeenCalledWith({ view: "general" });
 
     // First click reveals inline confirmation rather than exiting immediately.
     const quitButton = screen.getByRole("button", { name: "关闭 Service Console" });

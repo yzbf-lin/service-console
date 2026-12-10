@@ -40,10 +40,18 @@ export function useTheme(token: string, onSaveError: (message: string) => void) 
       setThemeReady(true);
     }, 0);
     const onChange = (event: MediaQueryListEvent) => setSystemDark(event.matches);
+    const onRemoteTheme = (event: Event) => {
+      const next = (event as CustomEvent<unknown>).detail;
+      if (next === "system" || next === "light" || next === "dark") {
+        setPreferenceState(next);
+      }
+    };
     media.addEventListener("change", onChange);
+    window.addEventListener("service-console:theme", onRemoteTheme);
     return () => {
       window.clearTimeout(syncTimer);
       media.removeEventListener("change", onChange);
+      window.removeEventListener("service-console:theme", onRemoteTheme);
     };
   }, []);
 

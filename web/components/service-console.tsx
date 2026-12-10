@@ -23,10 +23,9 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { PortsView, type ProcessImportHint } from "@/components/ports-view";
 import { AppLogsView } from "@/components/app-logs-view";
 import { DynamicIsland } from "@/components/dynamic-island";
-import { JenkinsView } from "@/components/jenkins-view";
+import { JenkinsSettingsView } from "@/components/jenkins-settings-view";
 import { ServiceControlView } from "@/components/service-control-view";
 import { ServiceFormDialog } from "@/components/service-form-dialog";
 import { SettingsView } from "@/components/settings-view";
@@ -40,50 +39,17 @@ import { useIsland } from "@/hooks/use-island";
 import { useMcpIntegration } from "@/hooks/use-mcp-integration";
 import { useServices } from "@/hooks/use-services";
 import { useTheme } from "@/hooks/use-theme";
-import { ApiError, createApiClient } from "@/lib/api-client";
+import { createApiClient } from "@/lib/api-client";
 import type {
-  NormalizedProcessCandidate,
   NormalizedService,
   ServiceAction,
   ServiceCreateInput,
   ServiceGroupAction,
   ServiceUpdateInput,
+  ViewId,
 } from "@/lib/types";
 import { useConsoleUiStore } from "@/stores/console-ui-store";
 import { useNotify } from "@/stores/toast-store";
-
-function isProcessPermissionError(error: unknown): boolean {
-  return error instanceof ApiError && (
-    error.status === 403
-    || (
-      error.status === 409
-      && /permission denied|access (?:is )?denied|权限|拒绝访问/i.test(error.message)
-    )
-  );
-}
-
-function permissionLimitedProcess(
-  process: ProcessImportHint,
-): NormalizedProcessCandidate {
-  return {
-    pid: process.pid,
-    parentPid: null,
-    createTime: null,
-    startedAt: null,
-    processName: process.processName || `进程 ${process.pid}`,
-    command: "",
-    cwd: "",
-    username: "—",
-    ports: process.ports,
-    suggestedName: process.processName || `service-${process.pid}`,
-    safeEnv: {},
-    restorable: false,
-    warnings: [
-      "当前权限不足，无法读取完整进程信息。请手动补全启动命令和工作目录，并确认配置后再保存。",
-    ],
-    managedService: null,
-  };
-}
 
 function ServiceConsoleContent() {
   const notify = useNotify();
@@ -91,9 +57,9 @@ function ServiceConsoleContent() {
   const [token] = useState(() => (
     typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("token") || ""
   ));
+  const pendingServiceFocusRef = useRef<string | null>(null);
 
   const refreshing = useConsoleUiStore((state) => state.refreshing);
-  const portRefreshSignal = useConsoleUiStore((state) => state.portRefreshSignal);
   const jenkinsRefreshSignal = useConsoleUiStore((state) => state.jenkinsRefreshSignal);
   const logRefreshSignal = useConsoleUiStore((state) => state.logRefreshSignal);
   const setRefreshing = useConsoleUiStore((state) => state.setRefreshing);
@@ -102,7 +68,6 @@ function ServiceConsoleContent() {
   const formOpen = useConsoleUiStore((state) => state.formOpen);
   const formMode = useConsoleUiStore((state) => state.formMode);
   const formSource = useConsoleUiStore((state) => state.formSource);
-  const formProcessSource = useConsoleUiStore((state) => state.formProcessSource);
   const formSubmitting = useConsoleUiStore((state) => state.formSubmitting);
   const openFormState = useConsoleUiStore((state) => state.openForm);
   const closeForm = useConsoleUiStore((state) => state.closeForm);
@@ -122,7 +87,6 @@ function ServiceConsoleContent() {
   const deleteGroupTarget = useConsoleUiStore((state) => state.deleteGroupTarget);
   const setDeleteGroupTarget = useConsoleUiStore((state) => state.setDeleteGroupTarget);
 
-  const processImportRequestId = useRef(0);
   const notifiedUpdateVersionsRef = useRef(new Set<string>());
   const diagnosticApi = useMemo(() => createApiClient({ token }), [token]);
 
@@ -183,66 +147,70 @@ function ServiceConsoleContent() {
     notifiedUpdateVersionsRef.current.add(latestVersion);
     notify(
       `发现新版本 v${latestVersion}`,
-      status?.can_install ? "前往设置下载并安装更新。" : "前往设置查看适合当前平台的 Release 安装包。",
+      status?.can_install ? "在「常规与灵动岛」中下载并安装更新。" : "在「常规与灵动岛」中查看适合当前平台的 Release 安装包。",
       "info",
     );
   }, [appUpdate.status, latestVersion, notify, updateAvailable]);
 
+  // Capture initial deep-linked ?service=<name> on mount.
   useEffect(() => {
-    const request = island.focusedServiceRequest;
-    if (!request) return;
-    setActiveView("services");
-    serviceState.selectService(request.name);
-    island.clearFocusServiceRequest();
-  }, [island, serviceState, setActiveView]);
-
-  const cancelProcessImport = useCallback(() => {
-    processImportRequestId.current += 1;
+    if (typeof window === "undefined") return;
+    const target = new URLSearchParams(window.location.search).get("service");
+    if (target && target.trim()) {
+      pendingServiceFocusRef.current = target.trim();
+    }
   }, []);
 
-  useEffect(() => () => cancelProcessImport(), [cancelProcessImport]);
-
+  // Apply deep-linked ?service=<name> once services load when lazily opened from Dynamic Island.
   useEffect(() => {
-    cancelProcessImport();
-  }, [activeView, cancelProcessImport]);
+    const target = pendingServiceFocusRef.current;
+    if (!target) return;
+    const exists = serviceState.services.some((service) => service.name === target);
+    if (!exists) return;
+    pendingServiceFocusRef.current = null;
+    setActiveView("services");
+    serviceState.selectService(target);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("service")) {
+        url.searchParams.delete("service");
+        window.history.replaceState(null, "", url);
+      }
+    }
+  }, [serviceState, setActiveView]);
+
+  // Handle real-time navigation requests pushed from Dynamic Island or System Tray.
+  useEffect(() => {
+    const request = island.settingsNavigationRequest;
+    if (!request) return;
+    if (request.service) {
+      setActiveView("services");
+      if (serviceState.services.some((service) => service.name === request.service)) {
+        serviceState.selectService(request.service);
+      } else {
+        pendingServiceFocusRef.current = request.service;
+      }
+    } else if (request.view) {
+      setActiveView(request.view);
+    }
+    island.clearSettingsNavigationRequest();
+  }, [island, serviceState, setActiveView]);
 
   const openForm = useCallback((
     mode: "create" | "edit" | "copy",
     service: NormalizedService | null = null,
   ) => {
-    cancelProcessImport();
     openFormState(mode, service);
-  }, [cancelProcessImport, openFormState]);
+  }, [openFormState]);
 
-  const openProcessForm = useCallback(async (processHint: ProcessImportHint) => {
-    const requestId = ++processImportRequestId.current;
-    try {
-      const process = await serviceState.api.getProcess(processHint.pid);
-      if (requestId !== processImportRequestId.current) return;
-      if (process.managedService) {
-        throw new Error(`该进程已由服务 ${process.managedService} 管理`);
-      }
-      openFormState("create", null, process);
-    } catch (error) {
-      if (requestId !== processImportRequestId.current) return;
-      if (isProcessPermissionError(error)) {
-        openFormState("create", null, permissionLimitedProcess(processHint));
-        return;
-      }
-      throw error;
-    }
-  }, [openFormState, serviceState.api]);
-
-  const changeView = useCallback((view: Parameters<typeof setActiveView>[0]) => {
-    cancelProcessImport();
+  const changeView = useCallback((view: ViewId) => {
     setActiveView(view);
-  }, [cancelProcessImport, setActiveView]);
+  }, [setActiveView]);
 
   const changeFormOpen = useCallback((nextOpen: boolean) => {
-    if (!nextOpen) cancelProcessImport();
     if (nextOpen) return;
     closeForm();
-  }, [cancelProcessImport, closeForm]);
+  }, [closeForm]);
 
   const copyMcpConfig = useCallback(async (config: string) => {
     try {
@@ -325,7 +293,7 @@ function ServiceConsoleContent() {
     }
   }, [closeGroupDialog, groupName, serviceState, setGroupError, setGroupSubmitting, showSuccess]);
 
-  const moveServiceToGroup = useCallback(async (service: string, group: string | null, position: number) => {
+  const moveServiceToGroup = useCallback(async (service: string, group: string | null, position?: number) => {
     try {
       await serviceState.assignGroup(service, group, position);
       showSuccess("服务分组已更新", `${service} → ${group ?? "未分组"}`);
@@ -367,10 +335,19 @@ function ServiceConsoleContent() {
     }
   }, [deleteGroupTarget, serviceState, setDeleteGroupTarget, showError, showSuccess]);
 
+  const openJenkinsWorkbench = useCallback(() => {
+    if (island.desktopSupported) {
+      void island.openJenkins();
+      return;
+    }
+    const query = token ? `?token=${encodeURIComponent(token)}` : "";
+    window.open(`/jenkins${query}`, "_blank", "noopener,noreferrer");
+  }, [island, token]);
+
   const refresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      if (activeView === "ports" || activeView === "jenkins" || activeView === "logs") {
+      if (activeView === "jenkins" || activeView === "logs") {
         bumpRefreshSignal(activeView);
         await serviceState.checkHealth();
       } else {
@@ -388,56 +365,7 @@ function ServiceConsoleContent() {
   );
 
   let content;
-  if (activeView === "ports") {
-    content = (
-      <PortsView
-        api={serviceState.api}
-        active
-        refreshSignal={portRefreshSignal}
-        onError={showError}
-        onSuccess={showSuccess}
-        onImportProcess={openProcessForm}
-      />
-    );
-  } else if (activeView === "jenkins") {
-    content = (
-      <JenkinsView
-        api={serviceState.api}
-        active
-        refreshSignal={jenkinsRefreshSignal}
-        theme={resolvedTheme}
-        onError={showError}
-        onSuccess={showSuccess}
-      />
-    );
-  } else if (activeView === "logs") {
-    content = <AppLogsView api={serviceState.api} refreshSignal={logRefreshSignal} />;
-  } else if (activeView === "settings") {
-    content = (
-      <SettingsView
-        preference={preference}
-        resolvedTheme={resolvedTheme}
-        updateStatus={appUpdate.status}
-        updateOperation={appUpdate.operation}
-        mcpStatus={mcpIntegration.status}
-        mcpOperation={mcpIntegration.operation}
-        islandActive={island.active}
-        islandDesktopSupported={island.desktopSupported}
-        islandPreferences={island.preferences}
-        onPreferenceChange={(nextPreference) => void setPreference(nextPreference)}
-        onToggleIsland={(nextActive) => void island.setMode(nextActive, true)}
-        onIslandPreferencesChange={(patch) => void island.updatePreferences(patch)}
-        onCheckForUpdates={() => void appUpdate.checkForUpdates()}
-        onDownloadUpdate={() => void appUpdate.downloadUpdate()}
-        onInstallUpdate={() => void appUpdate.installUpdate()}
-        onInstallMcp={() => void mcpIntegration.install()}
-        onRefreshMcp={() => void mcpIntegration.refreshStatus()}
-        onTestMcp={() => void mcpIntegration.testConnection()}
-        onCopyMcpConfig={(config) => void copyMcpConfig(config)}
-        onRemoveMcp={() => void mcpIntegration.remove()}
-      />
-    );
-  } else {
+  if (activeView === "services") {
     content = (
       <ServiceControlView
         services={serviceState.services}
@@ -463,61 +391,53 @@ function ServiceConsoleContent() {
         }}
       />
     );
-  }
-
-  const islandOverlayActive = island.loaded && !island.desktopSupported && island.active;
-
-  if (islandOverlayActive) {
-    return (
-      <MotionConfig reducedMotion="user">
-        <div
-          className="relative flex h-screen w-screen flex-col items-center justify-center overflow-hidden bg-background text-center"
-          data-console-mode="island"
-        >
-          <div className="pointer-events-auto flex flex-col items-center gap-2 px-6">
-            <p className="text-[13px] font-medium text-foreground">已切换到灵动岛模式</p>
-            <p className="text-[11px] text-muted-foreground">
-              悬停屏幕边缘灵动岛可快速管理各分组服务；与桌面主控制台互斥显示。
-            </p>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="mt-1 h-7 text-[11px]"
-              onClick={() => void island.setMode(false, true)}
-            >
-              返回桌面主控制台
-            </Button>
-          </div>
-          <DynamicIsland
-            surface="overlay"
-            desktopSupported={false}
-            services={serviceState.services}
-            groups={serviceState.groups}
-            busyServices={serviceState.busyServices}
-            busyGroups={serviceState.busyGroups}
-            socketStatus={serviceState.socketStatus}
-            preferences={island.preferences}
-            onServiceAction={(name, action) => handleServiceAction(name, action)}
-            onGroupAction={(group, action, options) => runGroupAction(group, action, options)}
-            onUpdatePreferences={(patch) => island.updatePreferences(patch)}
-            onOpenMain={(service) => {
-              if (service) {
-                changeView("services");
-                serviceState.selectService(service);
-              }
-              void island.setMode(false, true);
-            }}
-            onExitIsland={() => void island.setMode(false, true)}
-          />
-        </div>
-      </MotionConfig>
+  } else if (activeView === "jenkins") {
+    content = (
+      <JenkinsSettingsView
+        api={serviceState.api}
+        jenkinsEnabled={island.jenkinsEnabled}
+        desktopSupported={island.desktopSupported}
+        refreshSignal={jenkinsRefreshSignal}
+        onToggleJenkinsEnabled={(enabled) => void island.setJenkinsEnabled(enabled)}
+        onOpenJenkinsWorkbench={openJenkinsWorkbench}
+        onError={showError}
+        onSuccess={showSuccess}
+      />
+    );
+  } else if (activeView === "logs") {
+    content = <AppLogsView api={serviceState.api} refreshSignal={logRefreshSignal} />;
+  } else {
+    content = (
+      <SettingsView
+        preference={preference}
+        resolvedTheme={resolvedTheme}
+        updateStatus={appUpdate.status}
+        updateOperation={appUpdate.operation}
+        mcpStatus={mcpIntegration.status}
+        mcpOperation={mcpIntegration.operation}
+        islandActive={island.active}
+        islandDesktopSupported={island.desktopSupported}
+        islandPreferences={island.preferences}
+        onPreferenceChange={(nextPreference) => void setPreference(nextPreference)}
+        onToggleIsland={(nextActive) => void island.setMode(nextActive, false)}
+        onIslandPreferencesChange={(patch) => void island.updatePreferences(patch)}
+        onCheckForUpdates={() => void appUpdate.checkForUpdates()}
+        onDownloadUpdate={() => void appUpdate.downloadUpdate()}
+        onInstallUpdate={() => void appUpdate.installUpdate()}
+        onInstallMcp={() => void mcpIntegration.install()}
+        onRefreshMcp={() => void mcpIntegration.refreshStatus()}
+        onTestMcp={() => void mcpIntegration.testConnection()}
+        onCopyMcpConfig={(config) => void copyMcpConfig(config)}
+        onRemoveMcp={() => void mcpIntegration.remove()}
+      />
     );
   }
 
+  const showBrowserIslandOverlay = island.loaded && !island.desktopSupported && island.active;
+
   return (
     <MotionConfig reducedMotion="user">
-      <div className="service-console-shell" data-view={activeView} data-console-mode="desktop">
+      <div className="service-console-shell" data-view={activeView} data-console-mode="settings">
         <Topbar
           activeView={activeView}
           apiStatus={serviceState.apiStatus}
@@ -528,15 +448,17 @@ function ServiceConsoleContent() {
           serviceCount={serviceState.services.length}
           selectedServiceName={serviceState.selectedService?.name ?? null}
           islandActive={island.active}
+          islandDesktopSupported={island.desktopSupported}
           onRefresh={() => void refresh()}
           onToggleTheme={toggleTheme}
-          onToggleIsland={() => void island.setMode(!island.active, true)}
+          onToggleIsland={() => void island.setMode(!island.active, false)}
         />
 
         <div className="service-console-body" data-view={activeView}>
           <SidebarNav
             activeView={activeView}
             updateAvailable={updateAvailable}
+            jenkinsEnabled={island.jenkinsEnabled}
             onViewChange={changeView}
           />
           <WorkspaceTransition view={activeView}>
@@ -544,16 +466,44 @@ function ServiceConsoleContent() {
           </WorkspaceTransition>
         </div>
 
+        {/* Browser preview overlay coexists non-exclusively alongside the Settings workspace */}
+        {showBrowserIslandOverlay ? (
+          <DynamicIsland
+            surface="overlay"
+            desktopSupported={false}
+            jenkinsEnabled={island.jenkinsEnabled}
+            services={serviceState.services}
+            groups={serviceState.groups}
+            busyServices={serviceState.busyServices}
+            busyGroups={serviceState.busyGroups}
+            socketStatus={serviceState.socketStatus}
+            preferences={island.preferences}
+            onServiceAction={(name, action) => handleServiceAction(name, action)}
+            onGroupAction={(group, action, options) => runGroupAction(group, action, options)}
+            onMoveService={moveServiceToGroup}
+            onCreateGroup={(name) => serviceState.createGroup(name)}
+            onUpdatePreferences={(patch) => island.updatePreferences(patch)}
+            onOpenSettings={(options) => {
+              if (options?.service) {
+                changeView("services");
+                serviceState.selectService(options.service);
+              } else if (options?.view) {
+                changeView(options.view);
+              }
+            }}
+            onOpenJenkins={openJenkinsWorkbench}
+            onExitIsland={() => void island.setMode(false, false)}
+          />
+        ) : null}
+
         {formOpen ? (
           <ServiceFormDialog
             open
             mode={formMode}
             sourceService={formSource}
-            sourceProcess={formProcessSource}
             existingNames={existingNames}
             groups={serviceState.groups}
             submitting={formSubmitting}
-            api={serviceState.api}
             onOpenChange={changeFormOpen}
             onSubmit={submitServiceForm}
           />
@@ -564,7 +514,7 @@ function ServiceConsoleContent() {
             <form onSubmit={(event) => { event.preventDefault(); void createGroup(); }}>
               <DialogHeader>
                 <DialogTitle>新建服务分组</DialogTitle>
-                <DialogDescription>创建后，将服务卡片拖拽到分组中即可归类。</DialogDescription>
+                <DialogDescription>创建后，可在灵动岛或服务列表中调整服务所属分组。</DialogDescription>
               </DialogHeader>
               <div className="py-4">
                 <Input autoFocus value={groupName} maxLength={80} placeholder="例如：后端服务" aria-label="分组名称" onChange={(event) => { setGroupName(event.target.value); setGroupError(""); }} />

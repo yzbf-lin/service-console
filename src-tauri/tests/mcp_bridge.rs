@@ -108,6 +108,10 @@ async fn stdio_agent_can_call_service_group_project_and_jenkins_tools() {
     assert!(names.contains(&"service_list"));
     assert!(names.contains(&"service_group_create"));
     assert!(names.contains(&"service_group_start"));
+    assert!(!names.contains(&"port_list"));
+    assert!(!names.contains(&"process_list"));
+    assert!(!names.contains(&"process_import"));
+    assert!(!names.contains(&"process_terminate"));
 
     let created = call_tool(
         &mut stdin,

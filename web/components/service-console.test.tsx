@@ -3,24 +3,24 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ServiceConsole } from "@/components/service-console";
-import { ApiError } from "@/lib/api-client";
 import { DEFAULT_ISLAND_PREFERENCES } from "@/lib/island-logic";
-import { useIslandStore } from "@/stores/island-store";
+import { resetIslandStore, useIslandStore } from "@/stores/island-store";
 import type {
   AppUpdateStatus,
   McpIntegrationStatus,
-  NormalizedProcessCandidate,
   ViewId,
 } from "@/lib/types";
 
 const mocks = vi.hoisted(() => ({
-  getProcess: vi.fn(),
   notify: vi.fn(),
   appUpdateStatus: null as AppUpdateStatus | null,
   installMcp: vi.fn(),
   refreshMcp: vi.fn(),
   mcpStatus: null as McpIntegrationStatus | null,
   reportClientError: vi.fn().mockResolvedValue(undefined),
+  selectService: vi.fn(),
+  openJenkinsFromIsland: vi.fn(),
+  updateUiPreferences: vi.fn(),
 }));
 
 vi.mock("@/lib/api-client", async (importOriginal) => ({
@@ -32,42 +32,36 @@ vi.mock("@/components/app-logs-view", () => ({
   AppLogsView: () => <div>应用诊断视图</div>,
 }));
 
-vi.mock("@/components/ports-view", () => ({
-  PortsView: ({ onImportProcess }: {
-    onImportProcess: (process: { pid: number; processName: string; ports: number[] }) => Promise<void>;
+vi.mock("@/components/jenkins-settings-view", () => ({
+  JenkinsSettingsView: ({
+    jenkinsEnabled,
+    onToggleJenkinsEnabled,
+    onOpenJenkinsWorkbench,
+  }: {
+    jenkinsEnabled: boolean;
+    onToggleJenkinsEnabled: (enabled: boolean) => void;
+    onOpenJenkinsWorkbench: () => void;
   }) => (
-    <button
-      type="button"
-      onClick={() => void onImportProcess({ pid: 42, processName: "node", ports: [8000] })}
-    >
-      导入端口进程
-    </button>
+    <div data-testid="jenkins-settings-view" data-enabled={String(jenkinsEnabled)}>
+      <button type="button" onClick={() => onToggleJenkinsEnabled(!jenkinsEnabled)}>切换 Jenkins</button>
+      <button type="button" onClick={onOpenJenkinsWorkbench}>打开 Jenkins 窗口</button>
+    </div>
   ),
 }));
+
 vi.mock("@/components/service-control-view", () => ({
   ServiceControlView: ({ onAddService }: { onAddService: () => void }) => (
-    <div>
-      服务视图
+    <div data-testid="service-control-view">
+      服务与日志视图
       <button type="button" onClick={onAddService}>内容区添加服务</button>
     </div>
   ),
 }));
+
 vi.mock("@/components/service-form-dialog", () => ({
-  ServiceFormDialog: ({ sourceProcess }: { sourceProcess: NormalizedProcessCandidate | null }) => (
-    <>
-      <div
-        data-testid="service-form"
-        data-command={sourceProcess?.command ?? ""}
-        data-restorable={String(sourceProcess?.restorable ?? true)}
-      >
-        {sourceProcess ? `进程 ${sourceProcess.pid}` : "手动配置"}
-      </div>
-      {sourceProcess ? (
-        <div data-testid="process-warning">{sourceProcess.warnings.join("；")}</div>
-      ) : null}
-    </>
-  ),
+  ServiceFormDialog: () => <div data-testid="service-form">手动配置</div>,
 }));
+
 vi.mock("@/components/settings-view", () => ({
   SettingsView: ({
     mcpStatus,
@@ -87,40 +81,53 @@ vi.mock("@/components/settings-view", () => ({
     </div>
   ),
 }));
+
 vi.mock("@/components/sidebar-nav", () => ({
   SidebarNav: ({
     updateAvailable,
+    jenkinsEnabled,
     onViewChange,
   }: {
     updateAvailable?: boolean;
+    jenkinsEnabled?: boolean;
     onViewChange: (view: ViewId) => void;
   }) => (
-    <aside data-testid="sidebar" data-update-available={String(Boolean(updateAvailable))}>
+    <aside
+      data-testid="sidebar"
+      data-update-available={String(Boolean(updateAvailable))}
+      data-jenkins-enabled={String(Boolean(jenkinsEnabled))}
+    >
+      <button type="button" onClick={() => onViewChange("general")}>切换常规设置</button>
       <button type="button" onClick={() => onViewChange("services")}>切换服务页</button>
-      <button type="button" onClick={() => onViewChange("settings")}>切换设置页</button>
+      <button type="button" onClick={() => onViewChange("jenkins")}>切换 Jenkins 设置</button>
       <button type="button" onClick={() => onViewChange("logs")}>切换应用日志</button>
     </aside>
   ),
 }));
+
 vi.mock("@/components/topbar", () => ({
   Topbar: () => <div>公共顶部栏</div>,
 }));
+
 vi.mock("@/components/toast-provider", () => ({
   ToastProvider: ({ children }: { children: ReactNode }) => children,
 }));
+
 vi.mock("@/stores/toast-store", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/stores/toast-store")>(),
   useNotify: () => mocks.notify,
 }));
+
 vi.mock("@/hooks/use-hash-view", async () => {
   const { useState } = await import("react");
   return {
     useHashView: () => {
-      const [activeView, setActiveView] = useState<ViewId>("ports");
+      const [activeView, setActiveView] = useState<ViewId>("general");
       return { activeView, setActiveView };
     },
   };
 });
+
 vi.mock("@/hooks/use-theme", () => ({
   useTheme: () => ({
     preference: "system",
@@ -129,6 +136,7 @@ vi.mock("@/hooks/use-theme", () => ({
     toggleTheme: vi.fn(),
   }),
 }));
+
 vi.mock("@/hooks/use-app-update", () => ({
   useAppUpdate: () => ({
     status: mocks.appUpdateStatus,
@@ -140,6 +148,7 @@ vi.mock("@/hooks/use-app-update", () => ({
     installUpdate: vi.fn(),
   }),
 }));
+
 vi.mock("@/hooks/use-mcp-integration", () => ({
   useMcpIntegration: () => ({
     status: mocks.mcpStatus,
@@ -151,13 +160,38 @@ vi.mock("@/hooks/use-mcp-integration", () => ({
     remove: vi.fn(),
   }),
 }));
+
 vi.mock("@/hooks/use-services", () => ({
   useServices: () => ({
-    api: { getProcess: mocks.getProcess },
+    api: {
+      openJenkinsFromIsland: mocks.openJenkinsFromIsland,
+      updateUiPreferences: mocks.updateUiPreferences,
+    },
     apiStatus: "ok",
     socketStatus: "ok",
-    services: [],
-    groups: [],
+    services: [{
+      name: "api",
+      group: "后端",
+      sortOrder: 0,
+      command: "node api.js",
+      cwd: "/workspace",
+      env: {},
+      autoStart: false,
+      stopTimeout: 5,
+      status: "RUNNING",
+      pid: 1001,
+      uptimeSeconds: 10,
+      startedAt: null,
+      stoppedAt: null,
+      cpuPercent: 1,
+      memoryBytes: 1024,
+      memoryPercent: null,
+      exitCode: null,
+      restartCount: 0,
+      lastError: null,
+      raw: {},
+    }],
+    groups: ["后端"],
     busyGroups: new Set<string>(),
     selectedName: null,
     selectedService: null,
@@ -167,32 +201,17 @@ vi.mock("@/hooks/use-services", () => ({
     checkHealth: vi.fn().mockResolvedValue(true),
     loadServices: vi.fn().mockResolvedValue(undefined),
     clearVisibleLogs: vi.fn(),
-    selectService: vi.fn(),
+    selectService: mocks.selectService,
     runAction: vi.fn(),
+    createGroup: vi.fn(),
+    deleteGroup: vi.fn(),
+    assignGroup: vi.fn(),
+    runGroupAction: vi.fn(),
     createService: vi.fn(),
     updateService: vi.fn(),
     deleteService: vi.fn(),
   }),
 }));
-
-function processFixture(): NormalizedProcessCandidate {
-  return {
-    pid: 42,
-    parentPid: 1,
-    createTime: 123,
-    startedAt: null,
-    processName: "python",
-    command: "python app.py",
-    cwd: "/workspace",
-    username: "developer",
-    ports: [8000],
-    suggestedName: "backend",
-    safeEnv: {},
-    restorable: true,
-    warnings: [],
-    managedService: null,
-  };
-}
 
 function availableUpdateFixture(): AppUpdateStatus {
   return {
@@ -233,82 +252,46 @@ function installedMcpFixture(): McpIntegrationStatus {
   };
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((nextResolve) => { resolve = nextResolve; });
-  return { promise, resolve };
-}
-
-describe("ServiceConsole process shortcut coordination", () => {
+describe("ServiceConsole refactored Settings window", () => {
   beforeEach(() => {
-    mocks.getProcess.mockReset();
     mocks.notify.mockReset();
     mocks.installMcp.mockReset();
     mocks.refreshMcp.mockReset();
     mocks.reportClientError.mockClear();
+    mocks.selectService.mockReset();
+    mocks.openJenkinsFromIsland.mockReset();
+    mocks.updateUiPreferences.mockReset();
     mocks.appUpdateStatus = null;
     mocks.mcpStatus = null;
+    resetIslandStore();
   });
 
-  it("does not replace a manually opened form with a late process response", async () => {
-    const pending = deferred<NormalizedProcessCandidate>();
-    mocks.getProcess.mockReturnValueOnce(pending.promise);
+  it("lands on General Settings by default and switches cleanly across Services, Jenkins, and Logs", async () => {
     render(<ServiceConsole />);
+    expect(screen.getByTestId("settings-view")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "导入端口进程" }));
     fireEvent.click(screen.getByRole("button", { name: "切换服务页" }));
+    expect(screen.getByTestId("service-control-view")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "内容区添加服务" }));
-    expect(screen.getByTestId("service-form").textContent).toBe("手动配置");
+    expect(screen.getByTestId("service-form")).toBeTruthy();
 
-    await act(async () => pending.resolve(processFixture()));
-    await waitFor(() => expect(screen.getByTestId("service-form").textContent).toBe("手动配置"));
+    fireEvent.click(screen.getByRole("button", { name: "切换 Jenkins 设置" }));
+    expect(screen.getByTestId("jenkins-settings-view")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "切换应用日志" }));
+    expect(screen.getByText("应用诊断视图")).toBeTruthy();
   });
 
-  it("does not open a form after navigating away from the ports view", async () => {
-    const pending = deferred<NormalizedProcessCandidate>();
-    mocks.getProcess.mockReturnValueOnce(pending.promise);
+  it("navigates to Services and selects a service when requested by Dynamic Island", async () => {
     render(<ServiceConsole />);
+    expect(screen.getByTestId("settings-view")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "导入端口进程" }));
-    fireEvent.click(screen.getByRole("button", { name: "切换服务页" }));
-    await act(async () => pending.resolve(processFixture()));
-
-    await waitFor(() => expect(screen.queryByTestId("service-form")).toBeNull());
-  });
-
-  it("opens manual completion when process detail returns a restricted snapshot", async () => {
-    mocks.getProcess.mockResolvedValueOnce({
-      ...processFixture(),
-      command: "",
-      cwd: "",
-      restorable: false,
-      warnings: ["权限受限，需手动补全启动信息"],
+    act(() => {
+      useIslandStore.getState().requestSettingsNavigation("services", "api");
     });
-    render(<ServiceConsole />);
 
-    fireEvent.click(screen.getByRole("button", { name: "导入端口进程" }));
-
-    await waitFor(() => expect(screen.getByTestId("service-form").textContent).toBe("进程 42"));
-    expect(screen.getByTestId("service-form").getAttribute("data-restorable")).toBe("false");
-    expect(screen.getByTestId("service-form").getAttribute("data-command")).toBe("");
-    expect(screen.getByTestId("process-warning").textContent).toContain("手动补全");
-    expect(mocks.notify).not.toHaveBeenCalled();
-  });
-
-  it("opens a safe empty draft instead of a toast for permission-denied detail", async () => {
-    mocks.getProcess.mockRejectedValueOnce(new ApiError(
-      "permission denied while inspecting process 42 owned by another user",
-      409,
-    ));
-    render(<ServiceConsole />);
-
-    fireEvent.click(screen.getByRole("button", { name: "导入端口进程" }));
-
-    await waitFor(() => expect(screen.getByTestId("service-form").textContent).toBe("进程 42"));
-    expect(screen.getByTestId("service-form").getAttribute("data-restorable")).toBe("false");
-    expect(screen.getByTestId("service-form").getAttribute("data-command")).toBe("");
-    expect(screen.getByTestId("process-warning").textContent).toContain("当前权限不足");
-    expect(mocks.notify).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByTestId("service-control-view")).toBeTruthy());
+    expect(mocks.selectService).toHaveBeenCalledWith("api");
   });
 
   it("announces each discovered update once and marks the Settings navigation", async () => {
@@ -318,7 +301,7 @@ describe("ServiceConsole process shortcut coordination", () => {
     await waitFor(() => expect(mocks.notify).toHaveBeenCalledOnce());
     expect(mocks.notify).toHaveBeenCalledWith(
       "发现新版本 v0.2.0",
-      "前往设置下载并安装更新。",
+      "在「常规与灵动岛」中下载并安装更新。",
       "info",
     );
     expect(screen.getByTestId("sidebar").getAttribute("data-update-available")).toBe("true");
@@ -335,7 +318,7 @@ describe("ServiceConsole process shortcut coordination", () => {
     expect(mocks.notify).toHaveBeenCalledOnce();
   });
 
-  it("wires MCP actions and clipboard feedback through the Settings view", async () => {
+  it("wires MCP actions and clipboard feedback through General Settings", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
@@ -344,7 +327,6 @@ describe("ServiceConsole process shortcut coordination", () => {
     mocks.mcpStatus = installedMcpFixture();
     render(<ServiceConsole />);
 
-    fireEvent.click(screen.getByRole("button", { name: "切换设置页" }));
     expect(screen.getByTestId("settings-view").getAttribute("data-mcp-state")).toBe("installed");
     fireEvent.click(screen.getByRole("button", { name: "安装 MCP" }));
     expect(mocks.installMcp).toHaveBeenCalledOnce();
@@ -360,18 +342,16 @@ describe("ServiceConsole process shortcut coordination", () => {
     );
   });
 
-  it("opens the diagnostic view and records UI failures without replacing toast feedback", async () => {
+  it("records UI failures without replacing toast feedback", async () => {
     const addListener = vi.spyOn(window, "addEventListener");
     const removeListener = vi.spyOn(window, "removeEventListener");
     const writeText = vi.fn().mockRejectedValue(new Error("clipboard failed"));
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     const { unmount } = render(<ServiceConsole />);
-    fireEvent.click(screen.getByRole("button", { name: "切换设置页" }));
     fireEvent.click(screen.getByRole("button", { name: "复制 MCP 配置" }));
     await waitFor(() => expect(mocks.reportClientError).toHaveBeenCalledWith("ui.error", "复制 MCP 配置失败：clipboard failed"));
     expect(mocks.notify).toHaveBeenCalledWith("复制 MCP 配置失败", "clipboard failed", "error");
-    fireEvent.click(screen.getByRole("button", { name: "切换应用日志" }));
-    expect(screen.getByText("应用诊断视图")).toBeTruthy();
+
     const event = new ErrorEvent("error", { message: "runtime error", error: new Error("runtime error") });
     const handler = addListener.mock.calls.find(([name]) => name === "error")?.[1] as EventListener;
     handler(event);
@@ -382,30 +362,19 @@ describe("ServiceConsole process shortcut coordination", () => {
     removeListener.mockRestore();
   });
 
-  it("hides the desktop workspace when Island mode is active in browser mode", () => {
+  it("keeps the Settings workspace visible alongside the browser Island preview overlay", () => {
     useIslandStore.setState({
       loaded: true,
       desktopSupported: false,
       active: true,
       expanded: false,
+      jenkinsEnabled: true,
       preferences: DEFAULT_ISLAND_PREFERENCES,
-      focusedServiceRequest: null,
+      settingsNavigationRequest: null,
     });
-    try {
-      render(<ServiceConsole />);
-      expect(screen.queryByText("公共顶部栏")).toBeNull();
-      expect(screen.queryByTestId("sidebar")).toBeNull();
-      expect(screen.getByRole("region", { name: "Service Console 灵动岛" })).toBeTruthy();
-      expect(screen.getByRole("button", { name: "返回桌面主控制台" })).toBeTruthy();
-    } finally {
-      useIslandStore.setState({
-        loaded: false,
-        desktopSupported: false,
-        active: false,
-        expanded: false,
-        preferences: DEFAULT_ISLAND_PREFERENCES,
-        focusedServiceRequest: null,
-      });
-    }
+    render(<ServiceConsole />);
+    expect(screen.getByText("公共顶部栏")).toBeTruthy();
+    expect(screen.getByTestId("sidebar")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Service Console 灵动岛" })).toBeTruthy();
   });
 });

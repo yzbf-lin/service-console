@@ -28,9 +28,16 @@ export interface IslandStateSnapshot {
   desktop_supported: boolean;
   active: boolean;
   expanded: boolean;
+  jenkins_enabled: boolean;
   preferences: IslandPreferences;
 }
-export type ViewId = "services" | "ports" | "jenkins" | "logs" | "settings";
+
+export interface UiPreferencesSnapshot {
+  theme: ThemePreference;
+  jenkins_enabled: boolean;
+}
+
+export type ViewId = "general" | "services" | "jenkins" | "logs";
 export type ConnectionState = "pending" | "ok" | "error";
 
 export interface AppLogEntry {
@@ -178,60 +185,6 @@ export interface NormalizedLogEntry {
   message: string;
 }
 
-export interface PortRow {
-  protocol: string;
-  local_address: string;
-  port: number;
-  pid: number | null;
-  process_name: string | null;
-  command: string | string[] | null;
-  username: string | null;
-}
-
-export interface NormalizedPortRow {
-  protocol: string;
-  localAddress: string;
-  port: number;
-  pid: number | null;
-  processName: string;
-  command: string;
-  username: string;
-}
-
-export interface ProcessCandidate {
-  pid: number;
-  ppid: number | null;
-  create_time: number | null;
-  started_at: string | null;
-  process_name: string | null;
-  command: string | null;
-  cwd: string | null;
-  username: string | null;
-  ports: number[];
-  suggested_name: string | null;
-  safe_env: Record<string, string>;
-  restorable: boolean;
-  warnings: string[];
-  managed_service: string | null;
-}
-
-export interface NormalizedProcessCandidate {
-  pid: number;
-  parentPid: number | null;
-  createTime: number | null;
-  startedAt: string | null;
-  processName: string;
-  command: string;
-  cwd: string;
-  username: string;
-  ports: number[];
-  suggestedName: string;
-  safeEnv: Record<string, string>;
-  restorable: boolean;
-  warnings: string[];
-  managedService: string | null;
-}
-
 export type ServiceLifecycleAction = "start" | "stop" | "restart";
 export type ServiceGroupAction = "start" | "stop" | "restart";
 export type ServiceDefinitionAction = "edit" | "copy" | "delete";
@@ -248,21 +201,6 @@ export interface ServiceGroupActionResult {
   action: ServiceGroupAction;
   services: NormalizedService[];
   errors: ServiceGroupActionError[];
-}
-
-export interface ProcessTerminateInput {
-  expected_port: number | null;
-  force: boolean;
-  timeout: number;
-}
-
-export interface ProcessTerminateResult {
-  pid: number;
-  expected_port: number | null;
-  action: "terminate" | "kill" | string;
-  force: boolean;
-  terminated: boolean;
-  exit_code: number | null;
 }
 
 export interface JenkinsInstance {
@@ -438,12 +376,25 @@ export interface WsFocusServiceEvent {
   service: string;
 }
 
+export interface WsOpenSettingsEvent {
+  type: "open_settings";
+  view?: string | null;
+  service?: string | null;
+}
+
+export interface WsThemeEvent {
+  type: "theme";
+  theme: ThemePreference;
+}
+
 export type WsEvent =
   | WsStatusEvent
   | WsLogEvent
   | WsCommandResultEvent
   | WsIslandEvent
-  | WsFocusServiceEvent;
+  | WsFocusServiceEvent
+  | WsOpenSettingsEvent
+  | WsThemeEvent;
 
 export interface WsLifecycleCommand {
   id: string;

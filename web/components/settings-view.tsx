@@ -86,7 +86,7 @@ const hoverDelayPresets: Array<{ value: number; label: string }> = [
 ];
 
 const themes = [
-  { value: "system" as const, label: "跟随系统", description: "随 macOS 外观自动切换", icon: Monitor },
+  { value: "system" as const, label: "跟随系统", description: "随系统外观自动切换", icon: Monitor },
   { value: "light" as const, label: "浅色", description: "始终使用明亮界面", icon: Sun },
   { value: "dark" as const, label: "深色", description: "始终使用低亮度界面", icon: Moon },
 ];
@@ -188,62 +188,20 @@ export function SettingsView({
         : "secondary";
 
   return (
-    <main id="settingsView" className="no-visible-scrollbar min-h-0 min-w-0 flex-1 overflow-y-auto bg-background" aria-labelledby="settingsHeading">
+    <main id="generalView" className="no-visible-scrollbar min-h-0 min-w-0 flex-1 overflow-y-auto bg-background" aria-labelledby="settingsHeading">
       <header className="flex min-h-16 items-center border-b bg-card/75 px-5">
         <div>
-          <h2 id="settingsHeading" className="text-[14px] font-semibold tracking-tight">设置</h2>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">调整本机工作台的外观、更新与可选连接。</p>
+          <h2 id="settingsHeading" className="text-[14px] font-semibold tracking-tight">常规与灵动岛</h2>
+          <p className="mt-0.5 text-[11px] text-muted-foreground">管理灵动岛主模式偏好、界面外观、应用更新与可选连接。</p>
         </div>
       </header>
 
       <div className="mx-auto w-full max-w-3xl space-y-6 px-5 py-6 max-[620px]:px-3 max-[620px]:py-4">
-        <section aria-labelledby="appearanceHeading">
-          <div className="mb-2">
-            <h3 id="appearanceHeading" className="text-[12px] font-semibold">外观</h3>
-            <p className="mt-0.5 text-[10px] text-muted-foreground">主题偏好保存在本机，重新打开应用后仍然生效。</p>
-          </div>
-
-          <RadioGroup
-            className="divide-y overflow-hidden rounded-lg border bg-card"
-            value={preference}
-            aria-label="主题偏好"
-            onValueChange={(value) => onPreferenceChange(value as ThemePreference)}
-          >
-            {themes.map(({ value, label, description, icon: Icon }) => {
-              const selected = preference === value;
-              return (
-                <label
-                  key={value}
-                  className={cn(
-                    "relative flex min-h-14 cursor-pointer items-center gap-3 px-3 py-2 outline-none transition-colors hover:bg-accent/45 focus-within:z-[1] focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/80",
-                    selected && "bg-accent/65",
-                  )}
-                >
-                  <RadioGroupItem className="sr-only" value={value} />
-                  <span className={cn("grid size-8 shrink-0 place-items-center rounded-lg bg-secondary text-muted-foreground", selected && "bg-primary text-primary-foreground")}>
-                    <Icon className="size-4" aria-hidden="true" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <strong className="block text-[12px] font-medium">{label}</strong>
-                    <small className="mt-0.5 block text-[10px] text-muted-foreground">{description}</small>
-                  </span>
-                  <span className={cn("grid size-5 shrink-0 place-items-center rounded-full border text-transparent", selected && "border-primary bg-primary text-primary-foreground")}>
-                    <Check className="size-3" />
-                  </span>
-                </label>
-              );
-            })}
-          </RadioGroup>
-          <p className="mt-2 text-[10px] text-muted-foreground" aria-live="polite">
-            当前实际使用：{resolvedTheme === "dark" ? "深色主题" : "浅色主题"}
-          </p>
-        </section>
-
         <section aria-labelledby="islandHeading">
           <div className="mb-2">
-            <h3 id="islandHeading" className="text-[12px] font-semibold">灵动岛模式</h3>
+            <h3 id="islandHeading" className="text-[12px] font-semibold">灵动岛主模式</h3>
             <p className="mt-0.5 text-[10px] text-muted-foreground">
-              自动吸附到屏幕边缘，实时跟进服务状态；鼠标悬停展开不同分组的活跃程序，支持快速重启与启停控制。
+              启动后自动吸附到屏幕边缘并常驻运行，支持快速启停服务与调整分组；设置页与 Jenkins 窗口按需打开，不隐藏灵动岛。
             </p>
           </div>
 
@@ -251,17 +209,21 @@ export function SettingsView({
             <div className="flex items-center justify-between gap-3 px-3 py-3">
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
-                  <strong className="text-[12px] font-medium">启用灵动岛模式</strong>
+                  <strong className="text-[12px] font-medium">
+                    {islandDesktopSupported ? "常驻显示灵动岛" : "显示灵动岛预览"}
+                  </strong>
                   <Badge className="rounded-md px-1.5 py-0.5 text-[9px]" variant={islandActive ? "success" : "secondary"}>
-                    {islandDesktopSupported ? "桌面悬浮吸附" : "窗口悬浮模式"}
+                    {islandDesktopSupported ? "桌面常驻主模式" : "浏览器悬浮预览"}
                   </Badge>
                 </div>
                 <p className="mt-0.5 text-[10px] text-muted-foreground">
-                  与桌面主控制台互斥：开启后自动隐藏主窗口并切换为边缘灵动岛，返回主控制台后自动退出灵动岛；也可通过顶部工具栏或系统托盘随时切换。
+                  {islandDesktopSupported
+                    ? "关闭后仅暂时隐藏屏幕边缘的灵动岛，托管服务继续在后台运行，可随时在此或通过系统托盘恢复显示。"
+                    : "在当前浏览器页面中悬浮预览灵动岛交互，与设置页同屏共存。"}
                 </p>
               </div>
               <Switch
-                aria-label="启用灵动岛模式"
+                aria-label="常驻显示灵动岛"
                 checked={islandActive}
                 disabled={!onToggleIsland}
                 onCheckedChange={(checked) => onToggleIsland?.(checked)}
@@ -361,10 +323,52 @@ export function SettingsView({
           </div>
         </section>
 
+        <section aria-labelledby="appearanceHeading">
+          <div className="mb-2">
+            <h3 id="appearanceHeading" className="text-[12px] font-semibold">外观</h3>
+            <p className="mt-0.5 text-[10px] text-muted-foreground">主题偏好保存在本机，同时作用于设置页与 Jenkins 工作台。</p>
+          </div>
+
+          <RadioGroup
+            className="divide-y overflow-hidden rounded-lg border bg-card"
+            value={preference}
+            aria-label="主题偏好"
+            onValueChange={(value) => onPreferenceChange(value as ThemePreference)}
+          >
+            {themes.map(({ value, label, description, icon: Icon }) => {
+              const selected = preference === value;
+              return (
+                <label
+                  key={value}
+                  className={cn(
+                    "relative flex min-h-14 cursor-pointer items-center gap-3 px-3 py-2 outline-none transition-colors hover:bg-accent/45 focus-within:z-[1] focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring/80",
+                    selected && "bg-accent/65",
+                  )}
+                >
+                  <RadioGroupItem className="sr-only" value={value} />
+                  <span className={cn("grid size-8 shrink-0 place-items-center rounded-lg bg-secondary text-muted-foreground", selected && "bg-primary text-primary-foreground")}>
+                    <Icon className="size-4" aria-hidden="true" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <strong className="block text-[12px] font-medium">{label}</strong>
+                    <small className="mt-0.5 block text-[10px] text-muted-foreground">{description}</small>
+                  </span>
+                  <span className={cn("grid size-5 shrink-0 place-items-center rounded-full border text-transparent", selected && "border-primary bg-primary text-primary-foreground")}>
+                    <Check className="size-3" />
+                  </span>
+                </label>
+              );
+            })}
+          </RadioGroup>
+          <p className="mt-2 text-[10px] text-muted-foreground" aria-live="polite">
+            当前实际使用：{resolvedTheme === "dark" ? "深色主题" : "浅色主题"}
+          </p>
+        </section>
+
         <section aria-labelledby="updateHeading">
           <div className="mb-2">
             <h3 id="updateHeading" className="text-[12px] font-semibold">应用更新</h3>
-            <p className="mt-0.5 text-[10px] text-muted-foreground">启动后自动发现 GitHub Releases 中的新版本，安装前校验发布清单签名与更新包完整性。</p>
+            <p className="mt-0.5 text-[10px] text-muted-foreground">自动发现 GitHub Releases 中的新版本，安装前校验发布清单签名与更新包完整性。</p>
           </div>
 
           <div className="overflow-hidden rounded-lg border bg-card">
@@ -519,7 +523,7 @@ export function SettingsView({
                   <Badge className="rounded-md px-1.5 py-0.5 text-[9px]" variant={cloudConfigured ? "success" : "secondary"}>{cloudConfigured ? "已配置" : "未配置"}</Badge>
                 </div>
                 <p className="mt-1 text-[10px] leading-relaxed text-muted-foreground">
-                  本机的启动、停止、日志和端口操作始终直接连接 Rust/Axum 控制器。构建时提供 Supabase URL 和匿名密钥后，才启用远程认证与状态同步。
+                  本机的服务启停、分组与日志操作始终直接连接 Rust/Axum 控制器。构建时提供 Supabase URL 和匿名密钥后，才启用远程认证与状态同步。
                 </p>
               </div>
             </div>

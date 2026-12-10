@@ -35,7 +35,7 @@ describe("WorkspaceTransition", () => {
     const { container, rerender } = render(
       <WorkspaceTransition view="services"><button>旧页面操作</button></WorkspaceTransition>,
     );
-    rerender(<WorkspaceTransition view="settings"><button>新页面操作</button></WorkspaceTransition>);
+    rerender(<WorkspaceTransition view="general"><button>新页面操作</button></WorkspaceTransition>);
     const leaving = container.querySelector('[data-workspace-view="services"]');
     expect(leaving?.getAttribute("aria-hidden")).toBe("true");
     expect(leaving?.hasAttribute("inert")).toBe(true);
@@ -49,8 +49,8 @@ describe("WorkspaceTransition", () => {
     const { container, rerender } = render(
       <WorkspaceTransition view="services"><button>服务</button></WorkspaceTransition>,
     );
-    rerender(<WorkspaceTransition view="ports"><button>端口</button></WorkspaceTransition>);
-    const frame = container.querySelector<HTMLElement>('[data-workspace-view="ports"]');
+    rerender(<WorkspaceTransition view="jenkins"><button>Jenkins</button></WorkspaceTransition>);
+    const frame = container.querySelector<HTMLElement>('[data-workspace-view="jenkins"]');
     expect(frame?.style.transform || "none").toBe("none");
     expect(frame?.style.opacity).toBe("1");
     await waitFor(() => expect(container.querySelector('[data-workspace-view="services"]')).toBeNull());

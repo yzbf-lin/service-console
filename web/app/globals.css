@@ -48,8 +48,8 @@
   --terminal: oklch(0.145 0 0);
   --terminal-foreground: oklch(0.87 0 0);
   --chrome-background: #e7eef7;
-  /* Width of the icon rail; the topbar brand column mirrors it. */
-  --workspace-sidebar-width: 57px;
+  /* Width of the settings navigation sidebar; the topbar brand column mirrors it. */
+  --workspace-sidebar-width: 204px;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 
   /* Hardware obsidian tokens for Dynamic Island mode (theme-independent optical black). */
@@ -231,12 +231,12 @@ button:disabled,
 }
 
 .service-brand {
-  justify-content: center;
-  padding-inline: 8px;
+  justify-content: flex-start;
+  padding-inline: 12px;
 }
 
 .service-brand-copy {
-  display: none;
+  display: block;
 }
 
 .service-console-body {
@@ -305,7 +305,8 @@ button:disabled,
   box-shadow: 0 12px 32px oklch(0 0 0 / 16%), 0 2px 6px oklch(0 0 0 / 8%);
 }
 
-#settingsView {
+#generalView,
+#jenkinsView {
   background-color: transparent;
 }
 

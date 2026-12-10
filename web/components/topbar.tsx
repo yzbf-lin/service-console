@@ -19,6 +19,7 @@ interface TopbarProps {
   serviceCount: number;
   selectedServiceName: string | null;
   islandActive?: boolean;
+  islandDesktopSupported?: boolean;
   onRefresh: () => void;
   onToggleTheme: () => void;
   onToggleIsland?: () => void;
@@ -31,11 +32,10 @@ const connectionCopy: Record<ConnectionState, { api: string; socket: string }> =
 };
 
 const viewCopy: Record<ViewId, { title: string; description: string }> = {
-  services: { title: "服务控制", description: "进程与实时日志" },
-  ports: { title: "端口进程", description: "监听端口与占用进程" },
-  jenkins: { title: "Jenkins", description: "多实例任务与构建管理" },
+  general: { title: "常规与灵动岛", description: "外观、灵动岛偏好、更新与 MCP 集成" },
+  services: { title: "服务与日志", description: "服务定义、分组整理与按需实时日志" },
+  jenkins: { title: "Jenkins 附属能力", description: "附属模块开关、实例管理与独立工作台" },
   logs: { title: "应用日志", description: "关键操作、警告与异常诊断" },
-  settings: { title: "设置", description: "外观、更新与连接偏好" },
 };
 
 function ConnectionItem({ kind, state }: { kind: "api" | "socket"; state: ConnectionState }) {
@@ -99,6 +99,7 @@ export function Topbar({
   serviceCount,
   selectedServiceName,
   islandActive = false,
+  islandDesktopSupported = false,
   onRefresh,
   onToggleTheme,
   onToggleIsland,
@@ -108,16 +109,22 @@ export function Topbar({
   const detail = activeView === "services"
     ? selectedServiceName ?? `${runningCount}/${serviceCount} 运行中`
     : context.description;
+  const showIslandButton = Boolean(onToggleIsland) && (!islandDesktopSupported || !islandActive);
+  const islandButtonLabel = islandDesktopSupported
+    ? "显示灵动岛"
+    : islandActive
+      ? "隐藏灵动岛预览"
+      : "显示灵动岛预览";
 
   return (
     <header className="service-topbar z-40 grid h-12 min-h-12 items-center border-b bg-card">
-      <div className="service-brand flex h-full min-w-0 items-center gap-2 border-r px-3" aria-label="Service Console">
+      <div className="service-brand flex h-full min-w-0 items-center gap-2 border-r px-3" aria-label="Service Console 设置">
         <span className="grid size-7 shrink-0 place-items-center rounded-lg border border-black/10 bg-[#f7f8fa] shadow-sm">
           <Image className="size-5 object-contain" src={productLogo} alt="" aria-hidden="true" />
         </span>
         <div className="service-brand-copy min-w-0">
           <h1 className="truncate text-[13px] font-semibold tracking-tight">Service Console</h1>
-          <p className="truncate text-[9px] text-muted-foreground max-[767px]:hidden">本地进程工作台</p>
+          <p className="truncate text-[9px] text-muted-foreground max-[767px]:hidden">设置中心</p>
         </div>
       </div>
 
@@ -140,7 +147,7 @@ export function Topbar({
       </div>
 
       <div className="flex items-center justify-end gap-1 px-2.5">
-        {onToggleIsland ? (
+        {showIslandButton ? (
           <Button
             variant="ghost"
             size="icon-sm"
@@ -150,8 +157,8 @@ export function Topbar({
             )}
             type="button"
             aria-pressed={islandActive}
-            aria-label={islandActive ? "退出灵动岛模式" : "切换到灵动岛模式"}
-            title={islandActive ? "退出灵动岛模式" : "切换到灵动岛模式"}
+            aria-label={islandButtonLabel}
+            title={islandButtonLabel}
             onClick={onToggleIsland}
           >
             <IslandModeIcon active={islandActive} />
@@ -181,15 +188,15 @@ export function Topbar({
           </AnimatePresence>
         </Button>
 
-        {activeView !== "settings" ? (
+        {activeView !== "general" ? (
           <Button
             variant="ghost"
             size="icon-sm"
             className="size-8 rounded-lg shadow-none"
             type="button"
             disabled={refreshing}
-            aria-label={activeView === "ports" ? "刷新端口列表" : activeView === "jenkins" ? "刷新 Jenkins" : activeView === "logs" ? "刷新应用日志" : "刷新服务列表"}
-            title={activeView === "ports" ? "刷新端口列表" : activeView === "jenkins" ? "刷新 Jenkins" : activeView === "logs" ? "刷新应用日志" : "刷新服务列表"}
+            aria-label={activeView === "jenkins" ? "刷新 Jenkins 实例" : activeView === "logs" ? "刷新应用日志" : "刷新服务列表"}
+            title={activeView === "jenkins" ? "刷新 Jenkins 实例" : activeView === "logs" ? "刷新应用日志" : "刷新服务列表"}
             onClick={onRefresh}
           >
             <RefreshCw className={cn("size-4", refreshing && "animate-spin")} />

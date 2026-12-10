@@ -65,19 +65,6 @@ enum Command {
         stop_timeout: f64,
     },
     List,
-    Ports {
-        #[arg(long)]
-        port: Option<u16>,
-    },
-    KillProcess {
-        pid: u32,
-        #[arg(long = "port")]
-        expected_port: Option<u16>,
-        #[arg(long)]
-        force: bool,
-        #[arg(long, default_value_t = 3.0)]
-        timeout: f64,
-    },
     Start {
         name: String,
     },
@@ -247,34 +234,6 @@ async fn main() -> Result<()> {
                     );
                 }
             }
-        }
-        Command::Ports { port } => {
-            let suffix = port
-                .map(|value| format!("?port={value}"))
-                .unwrap_or_default();
-            let payload = request(
-                &connection,
-                Method::GET,
-                &format!("/api/ports{suffix}"),
-                None,
-            )
-            .await?;
-            println!("{}", serde_json::to_string_pretty(&payload["ports"])?);
-        }
-        Command::KillProcess {
-            pid,
-            expected_port,
-            force,
-            timeout,
-        } => {
-            let payload = request(
-                &connection,
-                Method::POST,
-                &format!("/api/processes/{pid}/terminate"),
-                Some(json!({"expected_port":expected_port,"force":force,"timeout":timeout})),
-            )
-            .await?;
-            println!("{}", serde_json::to_string_pretty(&payload["result"])?);
         }
         Command::Start { name } | Command::Stop { name } | Command::Restart { name } => {
             let action = match &args.command {

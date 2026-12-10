@@ -241,8 +241,30 @@ export const useServiceStore = create<ServiceStoreState>()((set, get) => ({
       useIslandStore.getState().applySnapshot(payload.data);
       return;
     }
+    if (payload.type === "open_settings") {
+      const rawView = typeof payload.view === "string" ? payload.view : null;
+      const view = rawView === "general" || rawView === "services" || rawView === "jenkins" || rawView === "logs"
+        ? rawView
+        : rawView === "settings"
+          ? "general"
+          : null;
+      const service = typeof payload.service === "string" && payload.service.trim()
+        ? payload.service.trim()
+        : null;
+      useIslandStore.getState().requestSettingsNavigation(view ?? (service ? "services" : "general"), service);
+      return;
+    }
     if (payload.type === "focus_service" && typeof payload.service === "string" && payload.service.trim()) {
       useIslandStore.getState().requestFocusService(payload.service.trim());
+      return;
+    }
+    if (
+      payload.type === "theme"
+      && typeof payload.theme === "string"
+      && ["system", "light", "dark"].includes(payload.theme)
+      && typeof window !== "undefined"
+    ) {
+      window.dispatchEvent(new CustomEvent("service-console:theme", { detail: payload.theme }));
     }
   },
 

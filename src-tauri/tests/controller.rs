@@ -287,14 +287,50 @@ async fn core_http_contract_enforces_statuses_validation_and_theme_persistence()
     let index = index_response.text().await.unwrap();
     assert!(index.contains("data-theme-preference=\"dark\""));
 
-    let long_query = "x".repeat(201);
-    let invalid_process_query = client
-        .get(format!("{base}api/processes?query={long_query}"))
+    let removed_ports = client
+        .get(format!("{base}api/ports"))
         .bearer_auth("contract-token")
         .send()
         .await
         .unwrap();
-    assert_eq!(invalid_process_query.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(removed_ports.status(), StatusCode::NOT_FOUND);
+
+    let removed_processes = client
+        .get(format!("{base}api/processes"))
+        .bearer_auth("contract-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(removed_processes.status(), StatusCode::NOT_FOUND);
+
+    let ui_prefs: Value = client
+        .get(format!("{base}api/ui-preferences"))
+        .bearer_auth("contract-token")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ui_prefs["theme"], "dark");
+    assert_eq!(ui_prefs["jenkins_enabled"], true);
+
+    let toggled_jenkins: Value = client
+        .put(format!("{base}api/ui-preferences"))
+        .bearer_auth("contract-token")
+        .json(&json!({"jenkins_enabled": false}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(toggled_jenkins["jenkins_enabled"], false);
+    assert_eq!(toggled_jenkins["island"]["jenkins_enabled"], false);
 
     let empty_logs: Value = client
         .get(format!("{base}api/services/contract/logs?tail=0"))
@@ -694,6 +730,11 @@ async fn island_api_persists_preferences_broadcasts_updates_and_restarts_active_
         r#"<html data-theme-preference="system">island:__SERVICE_CONSOLE_THEME__</html>"#,
     )
     .unwrap();
+    fs::write(
+        static_dir.join("jenkins.html"),
+        r#"<html data-theme-preference="system">jenkins:__SERVICE_CONSOLE_THEME__</html>"#,
+    )
+    .unwrap();
 
     let manager = ServiceManager::new(directory.path()).unwrap();
     let controller = start_controller(
@@ -719,6 +760,17 @@ async fn island_api_persists_preferences_broadcasts_updates_and_restarts_active_
         Some("no-store")
     );
     assert!(island_html.text().await.unwrap().contains("island:system"));
+
+    // Standalone /jenkins HTML route injects persisted theme with cache-control: no-store.
+    let jenkins_html = client.get(format!("{base}jenkins")).send().await.unwrap();
+    assert_eq!(jenkins_html.status(), StatusCode::OK);
+    assert!(
+        jenkins_html
+            .text()
+            .await
+            .unwrap()
+            .contains("jenkins:system")
+    );
 
     // Verify default GET /api/island state before subscribing to live broadcasts.
     let initial_island: Value = client
@@ -801,10 +853,11 @@ async fn island_api_persists_preferences_broadcasts_updates_and_restarts_active_
         .unwrap();
     assert_eq!(mode_on["island"]["active"], true);
 
-    let open_main: Value = client
-        .post(format!("{base}api/island/open-main"))
+    // Opening settings or Jenkins keeps Island active (non-exclusive primary mode).
+    let open_settings: Value = client
+        .post(format!("{base}api/island/open-settings"))
         .bearer_auth("island-token")
-        .json(&json!({"service": "api-svc", "keep_island": false}))
+        .json(&json!({"view": "services", "service": "api-svc"}))
         .send()
         .await
         .unwrap()
@@ -813,7 +866,38 @@ async fn island_api_persists_preferences_broadcasts_updates_and_restarts_active_
         .json()
         .await
         .unwrap();
-    assert_eq!(open_main["island"]["active"], false);
+    assert_eq!(open_settings["island"]["active"], true);
+
+    let open_jenkins: Value = client
+        .post(format!("{base}api/island/open-jenkins"))
+        .bearer_auth("island-token")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(open_jenkins["island"]["active"], true);
+
+    // Disabling Jenkins rejects /api/island/open-jenkins cleanly.
+    client
+        .put(format!("{base}api/ui-preferences"))
+        .bearer_auth("island-token")
+        .json(&json!({"jenkins_enabled": false}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let blocked_jenkins = client
+        .post(format!("{base}api/island/open-jenkins"))
+        .bearer_auth("island-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked_jenkins.status(), StatusCode::CONFLICT);
 
     // Group restart with active_only=true restarts only running/failed members.
     manager.create_group("backend").await.unwrap();

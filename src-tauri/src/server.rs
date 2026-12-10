@@ -36,7 +36,7 @@ use crate::{
     mcp_integration::McpIntegration,
     models::ServiceDefinition,
     preferences::{IslandPreferencesPatch, UiPreferencesStore},
-    runtime_log, system,
+    runtime_log,
     update::UpdateManager,
 };
 
@@ -112,7 +112,17 @@ struct IslandLayoutRequest {
 }
 
 #[derive(Debug, Deserialize)]
+struct IslandOpenSettingsRequest {
+    #[serde(default)]
+    view: Option<String>,
+    #[serde(default)]
+    service: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct IslandOpenMainRequest {
+    #[serde(default)]
+    view: Option<String>,
     #[serde(default)]
     service: Option<String>,
     #[serde(default)]
@@ -149,35 +159,11 @@ struct ClientDiagnostic {
 }
 
 #[derive(Debug, Deserialize)]
-struct PortQuery {
-    port: Option<u16>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ProcessQuery {
-    query: Option<String>,
-    #[serde(default = "default_process_limit")]
-    limit: usize,
-}
-fn default_process_limit() -> usize {
-    100
-}
-
-#[derive(Debug, Deserialize)]
-struct TerminateRequest {
-    expected_port: Option<u16>,
+struct UiPreferencesPatchRequest {
     #[serde(default)]
-    force: bool,
-    #[serde(default = "default_terminate_timeout")]
-    timeout: f64,
-}
-fn default_terminate_timeout() -> f64 {
-    3.0
-}
-
-#[derive(Debug, Deserialize)]
-struct ThemeRequest {
-    theme: String,
+    theme: Option<String>,
+    #[serde(default)]
+    jenkins_enabled: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -376,12 +362,17 @@ pub fn router(state: AppState) -> Router {
         .route("/app-logs", get(app_logs).post(record_client_diagnostic))
         .route("/app/quit", post(quit_app))
         .route("/app/quit-cancel", post(cancel_quit_app))
-        .route("/ui-preferences", put(update_preferences))
+        .route(
+            "/ui-preferences",
+            get(get_preferences).put(update_preferences),
+        )
         .route("/island", get(get_island))
         .route("/island/preferences", put(update_island_preferences))
         .route("/island/mode", post(set_island_mode))
         .route("/island/layout", post(set_island_layout))
         .route("/island/drag", post(start_island_drag))
+        .route("/island/open-settings", post(open_settings_from_island))
+        .route("/island/open-jenkins", post(open_jenkins_from_island))
         .route("/island/open-main", post(open_main_from_island))
         .route("/app-update", get(update_status))
         .route("/app-update/check", post(check_update))
@@ -455,10 +446,6 @@ pub fn router(state: AppState) -> Router {
         .route("/services/{name}/stop", post(stop_service))
         .route("/services/{name}/restart", post(restart_service))
         .route("/services/{name}/logs", get(service_logs))
-        .route("/ports", get(list_ports))
-        .route("/processes", get(list_processes))
-        .route("/processes/{pid}", get(get_process))
-        .route("/processes/{pid}/terminate", post(terminate_process))
         .layer(middleware::from_fn_with_state(
             diagnostics,
             log_api_operation,
@@ -472,6 +459,8 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(index))
         .route("/island", get(island_index))
         .route("/island/", get(island_index))
+        .route("/jenkins", get(jenkins_index))
+        .route("/jenkins/", get(jenkins_index))
         .route("/quit-confirm", get(quit_confirm_index))
         .route("/quit-confirm/", get(quit_confirm_index))
         .nest_service("/static", static_service.clone())
@@ -659,6 +648,21 @@ async fn island_index(
     render_html_file(&state, target).await
 }
 
+async fn jenkins_index(
+    State(state): State<AppState>,
+) -> AppResult<([(&'static str, &'static str); 1], Html<String>)> {
+    let direct = state.static_dir.join("jenkins.html");
+    let nested = state.static_dir.join("jenkins").join("index.html");
+    let target = if direct.is_file() {
+        direct
+    } else if nested.is_file() {
+        nested
+    } else {
+        state.static_dir.join("index.html")
+    };
+    render_html_file(&state, target).await
+}
+
 async fn quit_confirm_index(
     State(state): State<AppState>,
 ) -> AppResult<([(&'static str, &'static str); 1], Html<String>)> {
@@ -674,13 +678,39 @@ async fn quit_confirm_index(
     render_html_file(&state, target).await
 }
 
+async fn get_preferences(State(state): State<AppState>) -> Json<Value> {
+    let prefs = state.preferences.load_ui_preferences();
+    Json(json!({
+        "theme": prefs.theme,
+        "jenkins_enabled": prefs.jenkins_enabled,
+    }))
+}
+
 async fn update_preferences(
     State(state): State<AppState>,
-    Json(body): Json<ThemeRequest>,
+    Json(body): Json<UiPreferencesPatchRequest>,
 ) -> AppResult<Json<Value>> {
-    state.preferences.save_theme(&body.theme)?;
-    state.theme_changes.send_replace(body.theme.clone());
-    Ok(Json(json!({"theme": body.theme})))
+    if body.theme.is_none() && body.jenkins_enabled.is_none() {
+        return Err(AppError::bad_request(
+            "at least one preference field must be provided",
+        ));
+    }
+    if let Some(theme) = body.theme.as_deref() {
+        state.preferences.save_theme(theme)?;
+        state.theme_changes.send_replace(theme.to_owned());
+        state.island.broadcast_theme(theme);
+    }
+    let island = if let Some(enabled) = body.jenkins_enabled {
+        state.island.set_jenkins_enabled(enabled).await?
+    } else {
+        state.island.snapshot().await
+    };
+    let prefs = state.preferences.load_ui_preferences();
+    Ok(Json(json!({
+        "theme": prefs.theme,
+        "jenkins_enabled": prefs.jenkins_enabled,
+        "island": island,
+    })))
 }
 
 async fn get_island(State(state): State<AppState>) -> Json<Value> {
@@ -718,12 +748,28 @@ async fn start_island_drag(State(state): State<AppState>) -> Json<Value> {
     Json(json!({"island": state.island.start_drag().await}))
 }
 
+async fn open_settings_from_island(
+    State(state): State<AppState>,
+    Json(body): Json<IslandOpenSettingsRequest>,
+) -> Json<Value> {
+    Json(json!({
+        "island": state.island.open_settings(body.view, body.service).await
+    }))
+}
+
+async fn open_jenkins_from_island(State(state): State<AppState>) -> AppResult<Json<Value>> {
+    Ok(Json(json!({
+        "island": state.island.open_jenkins().await?
+    })))
+}
+
 async fn open_main_from_island(
     State(state): State<AppState>,
     Json(body): Json<IslandOpenMainRequest>,
 ) -> Json<Value> {
+    let _ = body.keep_island;
     Json(json!({
-        "island": state.island.open_main(body.service, body.keep_island).await
+        "island": state.island.open_settings(body.view, body.service).await
     }))
 }
 
@@ -1119,65 +1165,6 @@ async fn service_logs(
     Ok(Json(
         json!({"service": name, "logs": state.manager.get_logs(&name, query.tail).await?}),
     ))
-}
-
-async fn list_ports(Query(query): Query<PortQuery>) -> AppResult<Json<Value>> {
-    let rows = tokio::task::spawn_blocking(move || system::list_ports(query.port))
-        .await
-        .map_err(|error| AppError::Internal(error.to_string()))??;
-    Ok(Json(json!({"ports": rows})))
-}
-
-async fn list_processes(
-    State(state): State<AppState>,
-    Query(query): Query<ProcessQuery>,
-) -> AppResult<Json<Value>> {
-    if query.limit == 0 || query.limit > 500 {
-        return Err(AppError::bad_request("limit must be between 1 and 500"));
-    }
-    if query.query.as_ref().is_some_and(|value| value.len() > 200) {
-        return Err(AppError::bad_request(
-            "process query must not exceed 200 characters",
-        ));
-    }
-    let managed = state.manager.managed_pids().await;
-    let rows = tokio::task::spawn_blocking(move || {
-        system::list_processes(query.query.as_deref(), query.limit, &managed)
-    })
-    .await
-    .map_err(|error| AppError::Internal(error.to_string()))??;
-    Ok(Json(json!({"processes": rows})))
-}
-
-async fn get_process(
-    State(state): State<AppState>,
-    AxumPath(pid): AxumPath<u32>,
-) -> AppResult<Json<Value>> {
-    if pid <= 1 {
-        return Err(AppError::bad_request("pid must be greater than 1"));
-    }
-    let managed = state.manager.managed_pids().await;
-    let row = tokio::task::spawn_blocking(move || system::get_process(pid, &managed))
-        .await
-        .map_err(|error| AppError::Internal(error.to_string()))??;
-    Ok(Json(json!({"process": row})))
-}
-
-async fn terminate_process(
-    AxumPath(pid): AxumPath<u32>,
-    Json(body): Json<TerminateRequest>,
-) -> AppResult<Json<Value>> {
-    if !body.timeout.is_finite() || body.timeout <= 0.0 {
-        return Err(AppError::bad_request(
-            "timeout must be a finite positive number",
-        ));
-    }
-    let result = tokio::task::spawn_blocking(move || {
-        system::terminate_process(pid, body.expected_port, body.force, body.timeout)
-    })
-    .await
-    .map_err(|error| AppError::Internal(error.to_string()))??;
-    Ok(Json(json!({"result": result})))
 }
 
 async fn websocket_events(

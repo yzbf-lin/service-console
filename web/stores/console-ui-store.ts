@@ -3,19 +3,17 @@
 import { create } from "zustand";
 
 import type { ServiceFormMode } from "@/components/service-form-dialog";
-import type { NormalizedProcessCandidate, NormalizedService, ViewId } from "@/lib/types";
+import type { NormalizedService, ViewId } from "@/lib/types";
 
 interface ConsoleUiState {
   activeView: ViewId;
   refreshing: boolean;
-  portRefreshSignal: number;
   jenkinsRefreshSignal: number;
   logRefreshSignal: number;
 
   formOpen: boolean;
   formMode: ServiceFormMode;
   formSource: NormalizedService | null;
-  formProcessSource: NormalizedProcessCandidate | null;
   formSubmitting: boolean;
 
   deleteTarget: NormalizedService | null;
@@ -27,9 +25,9 @@ interface ConsoleUiState {
 
   setActiveView: (view: ViewId) => void;
   setRefreshing: (refreshing: boolean) => void;
-  bumpRefreshSignal: (view: "ports" | "jenkins" | "logs") => void;
+  bumpRefreshSignal: (view: "jenkins" | "logs") => void;
 
-  openForm: (mode: ServiceFormMode, service?: NormalizedService | null, process?: NormalizedProcessCandidate | null) => void;
+  openForm: (mode: ServiceFormMode, service?: NormalizedService | null) => void;
   closeForm: () => void;
   setFormSubmitting: (submitting: boolean) => void;
 
@@ -43,15 +41,13 @@ interface ConsoleUiState {
 }
 
 const initialUiState = {
-  activeView: "services" as ViewId,
+  activeView: "general" as ViewId,
   refreshing: false,
-  portRefreshSignal: 0,
   jenkinsRefreshSignal: 0,
   logRefreshSignal: 0,
   formOpen: false,
   formMode: "create" as ServiceFormMode,
   formSource: null,
-  formProcessSource: null,
   formSubmitting: false,
   deleteTarget: null,
   groupDialogOpen: false,
@@ -63,8 +59,8 @@ const initialUiState = {
 
 /**
  * Shell-level UI state (view routing, dialogs, refresh signals) in one store so
- * the console tree does not thread a dozen `useState` setters through props and
- * so refresh signals survive view switches.
+ * the settings workspace does not thread setters through props and refresh
+ * signals survive section switches.
  */
 export const useConsoleUiStore = create<ConsoleUiState>()((set) => ({
   ...initialUiState,
@@ -72,16 +68,14 @@ export const useConsoleUiStore = create<ConsoleUiState>()((set) => ({
   setActiveView: (activeView) => set({ activeView }),
   setRefreshing: (refreshing) => set({ refreshing }),
   bumpRefreshSignal: (view) => set((state) => ({
-    portRefreshSignal: view === "ports" ? state.portRefreshSignal + 1 : state.portRefreshSignal,
     jenkinsRefreshSignal: view === "jenkins" ? state.jenkinsRefreshSignal + 1 : state.jenkinsRefreshSignal,
     logRefreshSignal: view === "logs" ? state.logRefreshSignal + 1 : state.logRefreshSignal,
   })),
 
-  openForm: (mode, service = null, process = null) => set({
+  openForm: (mode, service = null) => set({
     formOpen: true,
     formMode: mode,
     formSource: service,
-    formProcessSource: process,
     formSubmitting: false,
   }),
   closeForm: () => set({ formOpen: false, formSubmitting: false }),

@@ -1,9 +1,6 @@
 import {
   extractLogs,
-  extractPorts,
-  extractProcesses,
   extractServices,
-  normalizeProcessCandidate,
   normalizeService,
 } from "./service-logic";
 import {
@@ -41,17 +38,15 @@ import type {
   JenkinsStageNodes,
   McpIntegrationStatus,
   NormalizedLogEntry,
-  NormalizedPortRow,
-  NormalizedProcessCandidate,
   NormalizedService,
-  ProcessTerminateInput,
-  ProcessTerminateResult,
   ServiceCreateInput,
   ServiceGroupAction,
   ServiceGroupActionResult,
   ServiceLifecycleAction,
   ServiceUpdateInput,
   ThemePreference,
+  UiPreferencesSnapshot,
+  ViewId,
 } from "./types";
 import { errorMessage, isRecord } from "./utils";
 
@@ -104,17 +99,17 @@ export interface ServiceConsoleApiClient {
   stopService(name: string): Promise<NormalizedService>;
   restartService(name: string): Promise<NormalizedService>;
   getLogs(name: string, tail?: number): Promise<NormalizedLogEntry[]>;
-  listPorts(port?: number | null): Promise<NormalizedPortRow[]>;
-  listProcesses(query?: string): Promise<NormalizedProcessCandidate[]>;
-  getProcess(pid: number): Promise<NormalizedProcessCandidate>;
-  terminateProcess(pid: number, input: ProcessTerminateInput): Promise<ProcessTerminateResult>;
+  getUiPreferences(): Promise<UiPreferencesSnapshot>;
+  updateUiPreferences(patch: { theme?: ThemePreference; jenkins_enabled?: boolean }): Promise<UiPreferencesSnapshot & { island?: IslandStateSnapshot }>;
   updateTheme(theme: ThemePreference): Promise<ThemePreference>;
   getIslandState(): Promise<IslandStateSnapshot>;
   updateIslandPreferences(patch: IslandPreferencesPatch): Promise<IslandStateSnapshot>;
   setIslandMode(active: boolean, restoreMain?: boolean): Promise<IslandStateSnapshot>;
   setIslandLayout(expanded: boolean, width: number, height: number): Promise<IslandStateSnapshot>;
   startIslandDrag(): Promise<IslandStateSnapshot>;
-  openMainFromIsland(options?: { service?: string | null; keepIsland?: boolean }): Promise<IslandStateSnapshot>;
+  openSettingsFromIsland(options?: { view?: ViewId | null; service?: string | null }): Promise<IslandStateSnapshot>;
+  openJenkinsFromIsland(): Promise<IslandStateSnapshot>;
+  openMainFromIsland(options?: { view?: ViewId | null; service?: string | null; keepIsland?: boolean }): Promise<IslandStateSnapshot>;
   quitApp(): Promise<{ quitting: boolean }>;
   cancelQuitApp(): Promise<void>;
   getAppUpdateStatus(): Promise<AppUpdateStatus>;
@@ -172,7 +167,7 @@ function normalizeIslandPreferences(raw: unknown): IslandPreferences {
     offset_ratio: Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0.5,
     hover_delay_ms: Number.isFinite(hoverDelay) ? Math.min(1_000, Math.max(0, Math.round(hoverDelay))) : 220,
     auto_expand_on_failure: source.auto_expand_on_failure !== false,
-    hide_main_window: source.hide_main_window !== false,
+    hide_main_window: false,
     show_compact_dots: source.show_compact_dots !== false,
   };
 }
@@ -183,6 +178,7 @@ export function normalizeIslandState(raw: unknown): IslandStateSnapshot {
     desktop_supported: Boolean(source.desktop_supported),
     active: Boolean(source.active),
     expanded: Boolean(source.expanded),
+    jenkins_enabled: source.jenkins_enabled !== false,
     preferences: normalizeIslandPreferences(source.preferences),
   };
 }
@@ -380,25 +376,35 @@ export function createApiClient(options: ApiClientOptions = {}): ServiceConsoleA
         `/api/services/${encodeURIComponent(name)}/logs?${query.toString()}`,
       ));
     },
-    async listPorts(port = null) {
-      const query = port === null || port === undefined ? "" : `?port=${encodeURIComponent(port)}`;
-      return extractPorts(await request<unknown>(`/api/ports${query}`));
+    async getUiPreferences() {
+      const payload = await request<unknown>("/api/ui-preferences", { cache: "no-store" });
+      const source = isRecord(payload) ? payload : {};
+      const theme = ["system", "light", "dark"].includes(String(source.theme))
+        ? source.theme as ThemePreference
+        : "system";
+      return {
+        theme,
+        jenkins_enabled: source.jenkins_enabled !== false,
+      };
     },
-    async listProcesses(query = "") {
-      const search = query.trim();
-      const suffix = search ? `?${new URLSearchParams({ query: search }).toString()}` : "";
-      return extractProcesses(await request<unknown>(`/api/processes${suffix}`));
-    },
-    async getProcess(pid) {
-      const payload = await request<unknown>(`/api/processes/${pid}`);
-      return normalizeProcessCandidate(responseRecord(payload, "process"));
-    },
-    async terminateProcess(pid, input) {
-      const payload = await request<unknown>(`/api/processes/${pid}/terminate`, {
-        method: "POST",
-        body: input,
+    async updateUiPreferences(patch) {
+      const payload = await request<unknown>("/api/ui-preferences", {
+        method: "PUT",
+        body: patch,
+        keepalive: true,
       });
-      return responseRecord(payload, "result") as unknown as ProcessTerminateResult;
+      const source = isRecord(payload) ? payload : {};
+      const theme = ["system", "light", "dark"].includes(String(source.theme))
+        ? source.theme as ThemePreference
+        : (patch.theme ?? "system");
+      const jenkinsEnabled = typeof source.jenkins_enabled === "boolean"
+        ? source.jenkins_enabled
+        : (patch.jenkins_enabled ?? true);
+      return {
+        theme,
+        jenkins_enabled: jenkinsEnabled,
+        ...(isRecord(source.island) ? { island: normalizeIslandState(source.island) } : {}),
+      };
     },
     async updateTheme(theme) {
       const payload = await request<unknown>("/api/ui-preferences", {
@@ -422,7 +428,7 @@ export function createApiClient(options: ApiClientOptions = {}): ServiceConsoleA
       });
       return normalizeIslandState(responseRecord(payload, "island"));
     },
-    async setIslandMode(active, restoreMain = true) {
+    async setIslandMode(active, restoreMain = false) {
       const payload = await request<unknown>("/api/island/mode", {
         method: "POST",
         body: { active, restore_main: restoreMain },
@@ -440,12 +446,28 @@ export function createApiClient(options: ApiClientOptions = {}): ServiceConsoleA
       const payload = await request<unknown>("/api/island/drag", { method: "POST" });
       return normalizeIslandState(responseRecord(payload, "island"));
     },
-    async openMainFromIsland(options = {}) {
-      const payload = await request<unknown>("/api/island/open-main", {
+    async openSettingsFromIsland(options = {}) {
+      const payload = await request<unknown>("/api/island/open-settings", {
         method: "POST",
         body: {
+          view: options.view ?? null,
           service: options.service ?? null,
-          keep_island: Boolean(options.keepIsland),
+        },
+      });
+      return normalizeIslandState(responseRecord(payload, "island"));
+    },
+    async openJenkinsFromIsland() {
+      const payload = await request<unknown>("/api/island/open-jenkins", {
+        method: "POST",
+      });
+      return normalizeIslandState(responseRecord(payload, "island"));
+    },
+    async openMainFromIsland(options = {}) {
+      const payload = await request<unknown>("/api/island/open-settings", {
+        method: "POST",
+        body: {
+          view: options.view ?? (options.service ? "services" : "general"),
+          service: options.service ?? null,
         },
       });
       return normalizeIslandState(responseRecord(payload, "island"));

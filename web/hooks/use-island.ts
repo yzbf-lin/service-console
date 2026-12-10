@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef } from "react";
 
 import type { ServiceConsoleApiClient } from "@/lib/api-client";
-import type { IslandPreferencesPatch } from "@/lib/types";
+import type { IslandPreferencesPatch, ViewId } from "@/lib/types";
 import { useIslandStore } from "@/stores/island-store";
 
 interface UseIslandOptions {
@@ -16,9 +16,10 @@ export function useIsland({ api, enabled = true, onError }: UseIslandOptions) {
   const desktopSupported = useIslandStore((state) => state.desktopSupported);
   const active = useIslandStore((state) => state.active);
   const expanded = useIslandStore((state) => state.expanded);
+  const jenkinsEnabled = useIslandStore((state) => state.jenkinsEnabled);
   const preferences = useIslandStore((state) => state.preferences);
   const loaded = useIslandStore((state) => state.loaded);
-  const focusedServiceRequest = useIslandStore((state) => state.focusedServiceRequest);
+  const settingsNavigationRequest = useIslandStore((state) => state.settingsNavigationRequest);
   const layoutQueueRef = useRef<Promise<unknown>>(Promise.resolve());
 
   useEffect(() => {
@@ -36,14 +37,14 @@ export function useIsland({ api, enabled = true, onError }: UseIslandOptions) {
     };
   }, [api, enabled]);
 
-  const setMode = useCallback(async (nextActive: boolean, restoreMain = true) => {
+  const setMode = useCallback(async (nextActive: boolean, restoreMain = false) => {
     useIslandStore.getState().setActiveLocal(nextActive);
     try {
       const snapshot = await api.setIslandMode(nextActive, restoreMain);
       useIslandStore.getState().applySnapshot(snapshot);
       return snapshot;
     } catch (error) {
-      onError?.("灵动岛模式切换失败", error instanceof Error ? error.message : String(error));
+      onError?.("灵动岛显示状态切换失败", error instanceof Error ? error.message : String(error));
       return null;
     }
   }, [api, onError]);
@@ -60,6 +61,24 @@ export function useIsland({ api, enabled = true, onError }: UseIslandOptions) {
       useIslandStore.getState().setPreferencesLocal(previous);
       onError?.("灵动岛偏好未保存", error instanceof Error ? error.message : String(error));
       return null;
+    }
+  }, [api, onError]);
+
+  const setJenkinsEnabled = useCallback(async (nextEnabled: boolean) => {
+    const previous = useIslandStore.getState().jenkinsEnabled;
+    useIslandStore.getState().setJenkinsEnabledLocal(nextEnabled);
+    try {
+      const updated = await api.updateUiPreferences({ jenkins_enabled: nextEnabled });
+      if (updated.island) {
+        useIslandStore.getState().applySnapshot(updated.island);
+      } else {
+        useIslandStore.getState().setJenkinsEnabledLocal(updated.jenkins_enabled);
+      }
+      return updated.jenkins_enabled;
+    } catch (error) {
+      useIslandStore.getState().setJenkinsEnabledLocal(previous);
+      onError?.("Jenkins 附属能力开关未保存", error instanceof Error ? error.message : String(error));
+      return previous;
     }
   }, [api, onError]);
 
@@ -91,16 +110,24 @@ export function useIsland({ api, enabled = true, onError }: UseIslandOptions) {
     }
   }, [api]);
 
-  const openMain = useCallback(async (options?: { service?: string | null; keepIsland?: boolean }) => {
-    if (!options?.keepIsland) {
-      useIslandStore.getState().setActiveLocal(false);
-    }
+  const openSettings = useCallback(async (options?: { view?: ViewId | null; service?: string | null }) => {
     try {
-      const snapshot = await api.openMainFromIsland(options);
+      const snapshot = await api.openSettingsFromIsland(options);
       useIslandStore.getState().applySnapshot(snapshot);
       return snapshot;
     } catch (error) {
-      onError?.("打开主窗口失败", error instanceof Error ? error.message : String(error));
+      onError?.("打开设置窗口失败", error instanceof Error ? error.message : String(error));
+      return null;
+    }
+  }, [api, onError]);
+
+  const openJenkins = useCallback(async () => {
+    try {
+      const snapshot = await api.openJenkinsFromIsland();
+      useIslandStore.getState().applySnapshot(snapshot);
+      return snapshot;
+    } catch (error) {
+      onError?.("打开 Jenkins 工作台失败", error instanceof Error ? error.message : String(error));
       return null;
     }
   }, [api, onError]);
@@ -116,23 +143,26 @@ export function useIsland({ api, enabled = true, onError }: UseIslandOptions) {
     }
   }, [api, onError]);
 
-  const clearFocusServiceRequest = useCallback(() => {
-    useIslandStore.getState().clearFocusServiceRequest();
+  const clearSettingsNavigationRequest = useCallback(() => {
+    useIslandStore.getState().clearSettingsNavigationRequest();
   }, []);
 
   return {
     desktopSupported,
     active,
     expanded,
+    jenkinsEnabled,
     preferences,
     loaded,
-    focusedServiceRequest,
+    settingsNavigationRequest,
     setMode,
     updatePreferences,
+    setJenkinsEnabled,
     syncLayout,
     startNativeDrag,
-    openMain,
+    openSettings,
+    openJenkins,
     quitApp,
-    clearFocusServiceRequest,
+    clearSettingsNavigationRequest,
   };
 }

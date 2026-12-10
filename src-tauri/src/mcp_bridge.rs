@@ -35,10 +35,6 @@ pub const TOOL_NAMES: &[&str] = &[
     "service_stop",
     "service_restart",
     "service_logs",
-    "port_list",
-    "process_list",
-    "process_import",
-    "process_terminate",
     "jenkins_instance_list",
     "jenkins_job_list",
     "jenkins_job_status",
@@ -216,7 +212,7 @@ async fn dispatch(client: &ControllerClient, request: &Value) -> Result<Value> {
             "protocolVersion": request["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
             "capabilities": {"tools": {"listChanged": false}},
             "serverInfo": {"name":"service-console","version":env!("CARGO_PKG_VERSION")},
-            "instructions":"Use these MCP tools directly to manage Service Console services, groups, processes, ports, and Jenkins. The runtime is Rust-native: do not invoke the removed Python module service_console.cli. If a repository contains .service-console.json, call project_apply_config with its absolute path before lifecycle operations, then verify changes with service_status and service_logs."
+            "instructions":"Use these MCP tools directly to manage Service Console services, groups, and Jenkins. The runtime is Rust-native: do not invoke the removed Python module service_console.cli. If a repository contains .service-console.json, call project_apply_config with its absolute path before lifecycle operations, then verify changes with service_status and service_logs."
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tools()})),
@@ -324,42 +320,6 @@ fn tool_metadata(name: &str) -> (&'static str, Value, bool, bool) {
             ),
             false,
             true,
-        ),
-        "port_list" => (
-            "List listening local ports and owners.",
-            object_schema(
-                json!({"port":{"type":"integer","minimum":1,"maximum":65535}}),
-                &[],
-            ),
-            false,
-            true,
-        ),
-        "process_list" => (
-            "Discover local processes that can be imported.",
-            object_schema(
-                json!({"query":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":500}}),
-                &[],
-            ),
-            false,
-            true,
-        ),
-        "process_import" => (
-            "Import a discovered process as a managed service.",
-            object_schema(
-                json!({"pid":{"type":"integer","minimum":2},"name":string(),"group":optional_string(),"auto_start":{"type":"boolean"},"stop_timeout":{"type":"number","minimum":0}}),
-                &["pid"],
-            ),
-            false,
-            false,
-        ),
-        "process_terminate" => (
-            "Terminate one local process after optional port verification.",
-            object_schema(
-                json!({"pid":{"type":"integer","minimum":2},"expected_port":{"type":"integer","minimum":1,"maximum":65535},"force":{"type":"boolean"},"timeout":{"type":"number","exclusiveMinimum":0}}),
-                &["pid"],
-            ),
-            true,
-            false,
         ),
         "project_apply_config" => (
             "Apply service definitions from a project JSON configuration.",
@@ -544,37 +504,6 @@ async fn call_tool(client: &ControllerClient, name: &str, args: &Value) -> Resul
                 )
                 .await
         }
-        "port_list" => {
-            let suffix = args["port"]
-                .as_u64()
-                .map(|port| format!("?port={port}"))
-                .unwrap_or_default();
-            client
-                .request(Method::GET, &format!("/api/ports{suffix}"), None)
-                .await
-        }
-        "process_list" => {
-            let mut query = url::form_urlencoded::Serializer::new(String::new());
-            if let Some(value) = args["query"].as_str() {
-                query.append_pair("query", value);
-            }
-            query.append_pair(
-                "limit",
-                &args["limit"].as_u64().unwrap_or(100).min(500).to_string(),
-            );
-            client
-                .request(
-                    Method::GET,
-                    &format!("/api/processes?{}", query.finish()),
-                    None,
-                )
-                .await
-        }
-        "process_import" => import_process(client, args).await,
-        "process_terminate" => {
-            let pid = required_u64(args, "pid")?;
-            client.request(Method::POST, &format!("/api/processes/{pid}/terminate"), Some(json!({"expected_port":args.get("expected_port"),"force":args["force"].as_bool().unwrap_or(false),"timeout":args["timeout"].as_f64().unwrap_or(3.0)}))).await
-        }
         "project_apply_config" => apply_project(client, args).await,
         "jenkins_instance_list" => {
             client
@@ -748,26 +677,6 @@ async fn upsert_service(client: &ControllerClient, args: &Value) -> Result<Value
             .request(Method::POST, "/api/services", Some(payload))
             .await
     }
-}
-
-async fn import_process(client: &ControllerClient, args: &Value) -> Result<Value> {
-    let pid = required_u64(args, "pid")?;
-    let process = client
-        .request(Method::GET, &format!("/api/processes/{pid}"), None)
-        .await?;
-    let row = &process["process"];
-    if !row["restorable"].as_bool().unwrap_or(false) {
-        bail!("Process {pid} does not expose a restorable command and working directory");
-    }
-    let name = args["name"]
-        .as_str()
-        .or_else(|| row["suggested_name"].as_str())
-        .ok_or_else(|| anyhow!("service name is unavailable"))?;
-    let mut definition = json!({"name":name,"command":row["command"],"cwd":row["cwd"],"env":row["safe_env"],"auto_start":args["auto_start"].as_bool().unwrap_or(false),"stop_timeout":args["stop_timeout"].as_f64().unwrap_or(5.0)});
-    if let Some(group) = args.get("group") {
-        definition["group"] = group.clone();
-    }
-    upsert_service(client, &definition).await
 }
 
 async fn apply_project(client: &ControllerClient, args: &Value) -> Result<Value> {

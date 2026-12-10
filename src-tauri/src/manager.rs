@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     process::Stdio,
     sync::{
@@ -578,19 +578,6 @@ impl ServiceManager {
             .get(name)
             .map(ManagedService::snapshot)
             .ok_or_else(|| AppError::not_found(name.to_owned()))
-    }
-
-    pub async fn managed_pids(&self) -> HashMap<u32, String> {
-        self.services
-            .read()
-            .await
-            .values()
-            .filter_map(|service| {
-                service
-                    .pid
-                    .map(|pid| (pid, service.definition.name.clone()))
-            })
-            .collect()
     }
 
     pub async fn add_service(&self, definition: ServiceDefinition) -> AppResult<ServiceSnapshot> {

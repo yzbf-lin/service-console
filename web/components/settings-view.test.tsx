@@ -196,7 +196,7 @@ describe("SettingsView app updates", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("switch", { name: "启用灵动岛模式" }));
+    fireEvent.click(screen.getByRole("switch", { name: "常驻显示灵动岛" }));
     expect(onToggleIsland).toHaveBeenCalledWith(true);
 
     fireEvent.click(screen.getByRole("button", { name: "右侧" }));
@@ -205,7 +205,6 @@ describe("SettingsView app updates", () => {
     fireEvent.click(screen.getByRole("button", { name: "立即展开" }));
     expect(onIslandPreferencesChange).toHaveBeenCalledWith({ hover_delay_ms: 0 });
 
-    // Island mode and desktop main window are strictly mutually exclusive: no coexistence toggle.
-    expect(screen.queryByRole("switch", { name: "切换时隐藏主窗口" })).toBeNull();
+    expect(screen.getByText("桌面常驻主模式")).toBeTruthy();
   });
 });

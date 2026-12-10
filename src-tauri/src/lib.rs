@@ -52,6 +52,13 @@ struct DesktopState {
     shutdown_done: AtomicBool,
 }
 
+pub(crate) fn is_desktop_exiting(handle: &tauri::AppHandle) -> bool {
+    handle
+        .state::<DesktopState>()
+        .exiting
+        .load(Ordering::SeqCst)
+}
+
 fn default_data_dir() -> PathBuf {
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -271,13 +278,23 @@ fn request_desktop_exit_with_code(handle: tauri::AppHandle, exit_code: i32) {
     });
 }
 
-fn setup_tray(handle: &tauri::AppHandle, island_hub: Arc<island::IslandHub>) -> tauri::Result<()> {
-    let open_main =
-        MenuItem::with_id(handle, "tray_open_main", "打开主控制台", true, None::<&str>)?;
+fn build_tray_menu(
+    handle: &tauri::AppHandle,
+    jenkins_enabled: bool,
+) -> tauri::Result<Menu<tauri::Wry>> {
+    let open_settings =
+        MenuItem::with_id(handle, "tray_open_settings", "打开设置", true, None::<&str>)?;
+    let open_services = MenuItem::with_id(
+        handle,
+        "tray_open_services",
+        "服务与日志管理",
+        true,
+        None::<&str>,
+    )?;
     let toggle_island = MenuItem::with_id(
         handle,
         "tray_toggle_island",
-        "切换灵动岛模式",
+        "显示 / 隐藏灵动岛",
         true,
         None::<&str>,
     )?;
@@ -289,7 +306,57 @@ fn setup_tray(handle: &tauri::AppHandle, island_hub: Arc<island::IslandHub>) -> 
         true,
         None::<&str>,
     )?;
-    let menu = Menu::with_items(handle, &[&open_main, &toggle_island, &separator, &quit])?;
+
+    if jenkins_enabled {
+        let open_jenkins = MenuItem::with_id(
+            handle,
+            "tray_open_jenkins",
+            "打开 Jenkins 工作台",
+            true,
+            None::<&str>,
+        )?;
+        Menu::with_items(
+            handle,
+            &[
+                &open_settings,
+                &open_services,
+                &open_jenkins,
+                &toggle_island,
+                &separator,
+                &quit,
+            ],
+        )
+    } else {
+        Menu::with_items(
+            handle,
+            &[
+                &open_settings,
+                &open_services,
+                &toggle_island,
+                &separator,
+                &quit,
+            ],
+        )
+    }
+}
+
+pub(crate) fn sync_tray_menu(handle: &tauri::AppHandle, jenkins_enabled: bool) {
+    let ui_handle = handle.clone();
+    let _ = handle.run_on_main_thread(move || {
+        if let Some(tray) = ui_handle.tray_by_id(TRAY_ICON_ID)
+            && let Ok(menu) = build_tray_menu(&ui_handle, jenkins_enabled)
+        {
+            let _ = tray.set_menu(Some(menu));
+        }
+    });
+}
+
+fn setup_tray(
+    handle: &tauri::AppHandle,
+    island_hub: Arc<island::IslandHub>,
+    jenkins_enabled: bool,
+) -> tauri::Result<()> {
+    let menu = build_tray_menu(handle, jenkins_enabled)?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ICON_ID)
         .tooltip("Service Console")
@@ -303,17 +370,29 @@ fn setup_tray(handle: &tauri::AppHandle, island_hub: Arc<island::IslandHub>) -> 
     let click_hub = island_hub;
     builder
         .on_menu_event(move |app, event| match event.id.as_ref() {
-            "tray_open_main" => {
+            "tray_open_settings" => {
                 let hub = Arc::clone(&menu_hub);
                 tauri::async_runtime::spawn(async move {
-                    hub.open_main(None, false).await;
+                    hub.open_settings(Some("general".into()), None).await;
+                });
+            }
+            "tray_open_services" => {
+                let hub = Arc::clone(&menu_hub);
+                tauri::async_runtime::spawn(async move {
+                    hub.open_settings(Some("services".into()), None).await;
+                });
+            }
+            "tray_open_jenkins" => {
+                let hub = Arc::clone(&menu_hub);
+                tauri::async_runtime::spawn(async move {
+                    let _ = hub.open_jenkins().await;
                 });
             }
             "tray_toggle_island" => {
                 let hub = Arc::clone(&menu_hub);
                 tauri::async_runtime::spawn(async move {
                     let active = hub.snapshot().await.active;
-                    hub.set_mode(!active, true).await;
+                    hub.set_mode(!active, false).await;
                 });
             }
             "tray_quit" => {
@@ -330,7 +409,11 @@ fn setup_tray(handle: &tauri::AppHandle, island_hub: Arc<island::IslandHub>) -> 
             {
                 let hub = Arc::clone(&click_hub);
                 tauri::async_runtime::spawn(async move {
-                    hub.open_main(None, false).await;
+                    if !hub.snapshot().await.active {
+                        hub.set_mode(true, false).await;
+                    } else {
+                        hub.open_settings(Some("general".into()), None).await;
+                    }
                 });
             }
         })
@@ -406,81 +489,22 @@ pub fn run_desktop() {
                         *guard = Some(Arc::clone(&island_hub));
                     }
                     let island_commands = island_hub.attach_desktop().await;
+                    let jenkins_enabled = island_hub.snapshot().await.jenkins_enabled;
+                    if let Err(error) =
+                        setup_tray(&handle, Arc::clone(&island_hub), jenkins_enabled)
+                    {
+                        runtime_log::warn("desktop.tray_failed", error);
+                    }
+                    // Dynamic Island launches immediately as the primary desktop interface;
+                    // Settings and Jenkins windows open lazily on demand.
                     island::spawn_desktop_island_controller(
                         handle.clone(),
                         Arc::clone(&island_hub),
                         connection.base_url.clone(),
                         connection.token.clone(),
+                        controller.subscribe_theme(),
                         island_commands,
                     );
-                    if let Err(error) = setup_tray(&handle, Arc::clone(&island_hub)) {
-                        runtime_log::warn("desktop.tray_failed", error);
-                    }
-                    let url = format!("{}?token={}", connection.base_url, connection.token)
-                        .parse()
-                        .map_err(|error| anyhow::anyhow!("invalid desktop URL: {error}"))?;
-                    let mut theme_changes = controller.subscribe_theme();
-                    let preference = theme_changes.borrow_and_update().clone();
-                    let window_builder =
-                        WebviewWindowBuilder::new(&handle, "main", WebviewUrl::External(url))
-                            .title("Service Console")
-                            .inner_size(1360.0, 860.0)
-                            .min_inner_size(960.0, 640.0)
-                            .theme(desktop_theme::preferred_theme(&preference))
-                            .visible(false);
-                    // Preserve native traffic lights, dragging and window management.
-                    #[cfg(target_os = "macos")]
-                    let window_builder =
-                        window_builder.title_bar_style(tauri::TitleBarStyle::Transparent);
-                    let window = window_builder.build()?;
-                    desktop_theme::apply_preference(&window, &preference)?;
-                    let theme_window = window.clone();
-                    let close_handle = handle.clone();
-                    let focus_hub = Arc::clone(&island_hub);
-                    window.on_window_event(move |event| match event {
-                        tauri::WindowEvent::ThemeChanged(theme) => {
-                            if let Err(error) = desktop_theme::apply_chrome(&theme_window, *theme) {
-                                runtime_log::warn("desktop.theme_failed", error);
-                            }
-                        }
-                        tauri::WindowEvent::Focused(true) => {
-                            // Enforce strict mutual exclusion if OS ever restores main window while Island is visible.
-                            if !focus_hub.is_shutting_down()
-                                && focus_hub.is_desktop_island_visible()
-                                && theme_window.is_visible().unwrap_or(false)
-                            {
-                                let hub = Arc::clone(&focus_hub);
-                                tauri::async_runtime::spawn(async move {
-                                    hub.open_main(None, false).await;
-                                });
-                            }
-                        }
-                        tauri::WindowEvent::CloseRequested { api, .. } => {
-                            // Default desktop close hides the window to the system tray instead of exiting.
-                            let state = close_handle.state::<DesktopState>();
-                            if state.exiting.load(Ordering::SeqCst) {
-                                return;
-                            }
-                            api.prevent_close();
-                            let _ = theme_window.hide();
-                            runtime_log::info(
-                                "desktop.window_hidden",
-                                "main window closed to system tray",
-                            );
-                        }
-                        _ => {}
-                    });
-                    window.show()?;
-                    tauri::async_runtime::spawn(async move {
-                        while theme_changes.changed().await.is_ok() {
-                            let preference = theme_changes.borrow_and_update().clone();
-                            if let Err(error) =
-                                desktop_theme::apply_preference(&window, &preference)
-                            {
-                                runtime_log::warn("desktop.theme_failed", error);
-                            }
-                        }
-                    });
                     crate::update_helper::write_ready_marker_from_env()?;
                     if state.exiting.load(Ordering::SeqCst) {
                         controller.shutdown().await;
@@ -493,7 +517,7 @@ pub fn run_desktop() {
                     *state.connection.lock().await = Some(connection);
                     runtime_log::info(
                         "desktop.ready",
-                        "main window and local controller are ready",
+                        "dynamic island and local controller are ready",
                     );
                     anyhow::Ok(())
                 }
