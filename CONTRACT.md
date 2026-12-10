@@ -9,8 +9,9 @@
 - Definitions persist as JSON below the selected data directory. Logs persist per service and are
   also held in a bounded in-memory buffer.
 - Desktop mode launches directly into the always-docked Dynamic Island (`/island`). The refactored
-  Settings window (`/`) and standalone Jenkins auxiliary workbench (`/jenkins`) open lazily on
-  demand without hiding the Dynamic Island.
+  Settings window (`/`) opens only when clicking Settings from the system tray menu or Dynamic
+  Island, and the standalone Jenkins auxiliary workbench (`/jenkins`) opens lazily on demand
+  without hiding the Dynamic Island.
 
 ## HTTP and WebSocket contract
 

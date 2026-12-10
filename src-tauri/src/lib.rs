@@ -33,7 +33,7 @@ use server::{Controller, random_token, start_controller_with_update_exit};
 use tauri::{
     Manager, WebviewUrl, WebviewWindowBuilder,
     menu::{Menu, MenuItem, PredefinedMenuItem},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    tray::TrayIconBuilder,
     window::Color,
 };
 use tokio::sync::Mutex;
@@ -284,13 +284,6 @@ fn build_tray_menu(
 ) -> tauri::Result<Menu<tauri::Wry>> {
     let open_settings =
         MenuItem::with_id(handle, "tray_open_settings", "打开设置", true, None::<&str>)?;
-    let open_services = MenuItem::with_id(
-        handle,
-        "tray_open_services",
-        "服务与日志管理",
-        true,
-        None::<&str>,
-    )?;
     let toggle_island = MenuItem::with_id(
         handle,
         "tray_toggle_island",
@@ -319,7 +312,6 @@ fn build_tray_menu(
             handle,
             &[
                 &open_settings,
-                &open_services,
                 &open_jenkins,
                 &toggle_island,
                 &separator,
@@ -327,16 +319,7 @@ fn build_tray_menu(
             ],
         )
     } else {
-        Menu::with_items(
-            handle,
-            &[
-                &open_settings,
-                &open_services,
-                &toggle_island,
-                &separator,
-                &quit,
-            ],
-        )
+        Menu::with_items(handle, &[&open_settings, &toggle_island, &separator, &quit])
     }
 }
 
@@ -361,25 +344,18 @@ fn setup_tray(
     let mut builder = TrayIconBuilder::with_id(TRAY_ICON_ID)
         .tooltip("Service Console")
         .menu(&menu)
-        .show_menu_on_left_click(false);
+        .show_menu_on_left_click(true);
     if let Some(icon) = handle.default_window_icon().cloned() {
         builder = builder.icon(icon);
     }
 
     let menu_hub = Arc::clone(&island_hub);
-    let click_hub = island_hub;
     builder
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "tray_open_settings" => {
                 let hub = Arc::clone(&menu_hub);
                 tauri::async_runtime::spawn(async move {
                     hub.open_settings(Some("general".into()), None).await;
-                });
-            }
-            "tray_open_services" => {
-                let hub = Arc::clone(&menu_hub);
-                tauri::async_runtime::spawn(async move {
-                    hub.open_settings(Some("services".into()), None).await;
                 });
             }
             "tray_open_jenkins" => {
@@ -399,23 +375,6 @@ fn setup_tray(
                 request_confirmed_desktop_exit(app.clone());
             }
             _ => {}
-        })
-        .on_tray_icon_event(move |_tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                let hub = Arc::clone(&click_hub);
-                tauri::async_runtime::spawn(async move {
-                    if !hub.snapshot().await.active {
-                        hub.set_mode(true, false).await;
-                    } else {
-                        hub.open_settings(Some("general".into()), None).await;
-                    }
-                });
-            }
         })
         .build(handle)?;
     Ok(())

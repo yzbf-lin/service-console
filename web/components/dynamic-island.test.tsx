@@ -160,13 +160,14 @@ describe("DynamicIsland", () => {
     });
   });
 
-  it("exposes Settings and conditional Jenkins shortcuts and opens service logs on demand", () => {
+  it("opens Settings only from the Settings action and toggles Jenkins shortcut conditionally", () => {
     const { props, rerender } = renderIsland({ jenkinsEnabled: true });
     fireEvent.click(screen.getByRole("button", { name: /展开灵动岛/ }));
 
-    // Clicking service name opens Settings directly on that service's logs view.
-    fireEvent.click(screen.getByRole("button", { name: "api-gateway" }));
-    expect(props.onOpenSettings).toHaveBeenCalledWith({ view: "services", service: "api-gateway" });
+    // Service names inside the Island are static labels and must not pop open the desktop window.
+    expect(screen.queryByRole("button", { name: "api-gateway" })).toBeNull();
+    fireEvent.click(screen.getByText("api-gateway"));
+    expect(props.onOpenSettings).not.toHaveBeenCalled();
 
     // Header Settings and Jenkins buttons.
     fireEvent.click(screen.getByRole("button", { name: "打开设置" }));

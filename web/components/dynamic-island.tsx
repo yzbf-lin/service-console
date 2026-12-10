@@ -335,7 +335,6 @@ interface IslandServiceRowProps {
   groupPosition: number;
   groupTotal: number;
   onServiceAction: (name: string, action: ServiceLifecycleAction) => void | Promise<void>;
-  onViewLogs?: (service: string) => void;
   onToggleGroupEditor?: (service: string) => void;
   onAssignGroup?: (service: string, group: string | null, position?: number) => void | Promise<unknown>;
   onCreateAndAssignGroup?: (service: string, groupName: string) => Promise<string | null>;
@@ -350,7 +349,6 @@ const IslandServiceRow = memo(function IslandServiceRow({
   groupPosition,
   groupTotal,
   onServiceAction,
-  onViewLogs,
   onToggleGroupEditor,
   onAssignGroup,
   onCreateAndAssignGroup,
@@ -401,21 +399,9 @@ const IslandServiceRow = memo(function IslandServiceRow({
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <StatusBeacon status={service.status} size="sm" />
-            {onViewLogs ? (
-              <button
-                type="button"
-                data-no-drag="true"
-                onClick={() => onViewLogs(service.name)}
-                title={`查看 ${service.name} 实时日志与配置`}
-                className="min-w-0 cursor-pointer truncate text-left text-[12px] font-medium text-[var(--island-ink)] hover:underline"
-              >
-                {service.name}
-              </button>
-            ) : (
-              <span className="min-w-0 truncate text-[12px] font-medium text-[var(--island-ink)]">
-                {service.name}
-              </span>
-            )}
+            <span className="min-w-0 truncate text-[12px] font-medium text-[var(--island-ink)]">
+              {service.name}
+            </span>
             {service.status !== "RUNNING" || busy ? (
               <span
                 className={cn(
@@ -671,7 +657,6 @@ const IslandServiceRow = memo(function IslandServiceRow({
   && prev.groupPosition === next.groupPosition
   && prev.groupTotal === next.groupTotal
   && prev.onServiceAction === next.onServiceAction
-  && prev.onViewLogs === next.onViewLogs
   && prev.onToggleGroupEditor === next.onToggleGroupEditor
   && prev.onAssignGroup === next.onAssignGroup
   && prev.onCreateAndAssignGroup === next.onCreateAndAssignGroup
@@ -1334,10 +1319,6 @@ export function DynamicIsland({
         setConfirmingQuit(false);
       });
   }, [onQuitApp, quitting]);
-
-  const handleViewLogs = useCallback((serviceName: string) => {
-    onOpenSettings?.({ view: "services", service: serviceName });
-  }, [onOpenSettings]);
 
   const handleToggleGroupEditor = useCallback((serviceName: string) => {
     setEditingGroupService((current) => (current === serviceName ? null : serviceName));
@@ -2169,7 +2150,6 @@ export function DynamicIsland({
                               groupPosition={pos.index}
                               groupTotal={pos.total}
                               onServiceAction={onServiceAction}
-                              onViewLogs={onOpenSettings ? handleViewLogs : undefined}
                               onToggleGroupEditor={onMoveService ? handleToggleGroupEditor : undefined}
                               onAssignGroup={onMoveService ? handleAssignGroup : undefined}
                               onCreateAndAssignGroup={onCreateGroup && onMoveService ? handleCreateAndAssignGroup : undefined}

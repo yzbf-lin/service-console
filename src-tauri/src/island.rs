@@ -604,21 +604,9 @@ pub fn spawn_desktop_island_controller(
                 Err(error) => {
                     runtime_log::error("island.startup_failed", error);
                     hub.set_desktop_island_visible(false);
-                    {
-                        let mut state = hub.state.write().await;
-                        state.active = false;
-                        state.expanded = false;
-                    }
-                    // Fallback to opening Settings window if the Island overlay fails to build.
-                    let theme_pref = theme_changes.borrow().clone();
-                    let _ = ensure_and_show_settings_window(
-                        &handle,
-                        &base_url,
-                        &token,
-                        &theme_pref,
-                        None,
-                        None,
-                    );
+                    let mut state = hub.state.write().await;
+                    state.active = false;
+                    state.expanded = false;
                 }
             }
         }
