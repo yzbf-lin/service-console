@@ -105,7 +105,7 @@ export interface ServiceConsoleApiClient {
   getIslandState(): Promise<IslandStateSnapshot>;
   updateIslandPreferences(patch: IslandPreferencesPatch): Promise<IslandStateSnapshot>;
   setIslandMode(active: boolean, restoreMain?: boolean): Promise<IslandStateSnapshot>;
-  setIslandLayout(expanded: boolean, width: number, height: number): Promise<IslandStateSnapshot>;
+  setIslandLayout(expanded: boolean, width: number, height: number, interactive?: boolean): Promise<IslandStateSnapshot>;
   startIslandDrag(): Promise<IslandStateSnapshot>;
   openSettingsFromIsland(options?: { view?: ViewId | null; service?: string | null }): Promise<IslandStateSnapshot>;
   openJenkinsFromIsland(): Promise<IslandStateSnapshot>;
@@ -435,10 +435,15 @@ export function createApiClient(options: ApiClientOptions = {}): ServiceConsoleA
       });
       return normalizeIslandState(responseRecord(payload, "island"));
     },
-    async setIslandLayout(expanded, width, height) {
+    async setIslandLayout(expanded, width, height, interactive) {
       const payload = await request<unknown>("/api/island/layout", {
         method: "POST",
-        body: { expanded, width, height },
+        body: {
+          expanded,
+          width,
+          height,
+          ...(interactive ? { interactive: true } : {}),
+        },
       });
       return normalizeIslandState(responseRecord(payload, "island"));
     },

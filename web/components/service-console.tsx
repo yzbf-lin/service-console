@@ -482,6 +482,11 @@ function ServiceConsoleContent() {
             onGroupAction={(group, action, options) => runGroupAction(group, action, options)}
             onMoveService={moveServiceToGroup}
             onCreateGroup={(name) => serviceState.createGroup(name)}
+            onUpdateService={async (name, input) => {
+              const updated = await serviceState.updateService(name, input);
+              showSuccess("启动命令已保存", name);
+              return updated;
+            }}
             onUpdatePreferences={(patch) => island.updatePreferences(patch)}
             onOpenSettings={(options) => {
               if (options?.service) {

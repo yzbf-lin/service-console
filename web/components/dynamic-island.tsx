@@ -22,6 +22,7 @@ import {
   RotateCw,
   Settings,
   Square,
+  Terminal,
   Workflow,
   X,
 } from "lucide-react";
@@ -37,6 +38,7 @@ import {
   useState,
 } from "react";
 
+import { IslandCommandPopover } from "@/components/island-command-popover";
 import { cn } from "@/lib/cn";
 import {
   ISLAND_COLLAPSE_GRACE_MS,
@@ -55,6 +57,7 @@ import {
   nextHoverPhase,
   rankIslandRotationServices,
   snapViewportRectToEdge,
+  statusDotColor,
 } from "@/lib/island-logic";
 import {
   currentUptime,
@@ -73,6 +76,7 @@ import type {
   ServiceGroupAction,
   ServiceLifecycleAction,
   ServiceStatus,
+  ServiceUpdateInput,
   ViewId,
 } from "@/lib/types";
 
@@ -95,8 +99,14 @@ export interface DynamicIslandProps {
   ) => void | Promise<void>;
   onMoveService?: (service: string, group: string | null, position?: number) => void | Promise<unknown>;
   onCreateGroup?: (name: string) => void | Promise<unknown>;
+  onUpdateService?: (name: string, input: ServiceUpdateInput) => void | Promise<unknown>;
   onUpdatePreferences: (patch: IslandPreferencesPatch) => void | Promise<unknown>;
-  onLayoutChange?: (expanded: boolean, width: number, height: number) => void | Promise<unknown>;
+  onLayoutChange?: (
+    expanded: boolean,
+    width: number,
+    height: number,
+    interactive?: boolean,
+  ) => void | Promise<unknown>;
   onStartNativeDrag?: () => void;
   onOpenSettings?: (options?: { view?: ViewId | null; service?: string | null }) => void;
   onOpenJenkins?: () => void;
@@ -110,6 +120,7 @@ const ROTATION_INTERVAL_MS = 4_000;
 const TICKER_DURATION_MS = 4_200;
 const ALERT_PEEK_DURATION_MS = 6_500;
 const EXPANDED_PANEL_WIDTH = 448;
+const COMMAND_POPOVER_MIN_HEIGHT = 352;
 const COLLAPSED_HORIZONTAL_WIDTH = 286;
 const COLLAPSED_HORIZONTAL_HEIGHT = 36;
 const COLLAPSED_VERTICAL_WIDTH = 44;
@@ -141,22 +152,6 @@ function EdgeIcon({ edge, className }: { edge: IslandEdge; className?: string })
       return <PanelBottom className={className} aria-hidden="true" />;
     default:
       return <PanelTop className={className} aria-hidden="true" />;
-  }
-}
-
-function statusDotColor(status: ServiceStatus): string {
-  switch (status) {
-    case "RUNNING":
-      return "var(--island-emerald)";
-    case "STARTING":
-    case "STOPPING":
-      return "var(--island-amber)";
-    case "FAILED":
-      return "var(--island-crimson)";
-    case "EXITED":
-      return "#A78BFA";
-    default:
-      return "rgba(245, 247, 250, 0.35)";
   }
 }
 
@@ -332,9 +327,11 @@ interface IslandServiceRowProps {
   uptimeText: string | null;
   allGroups: readonly string[];
   editingGroup: boolean;
+  editingCommand: boolean;
   groupPosition: number;
   groupTotal: number;
   onServiceAction: (name: string, action: ServiceLifecycleAction) => void | Promise<void>;
+  onOpenCommandEditor: (service: string) => void;
   onToggleGroupEditor?: (service: string) => void;
   onAssignGroup?: (service: string, group: string | null, position?: number) => void | Promise<unknown>;
   onCreateAndAssignGroup?: (service: string, groupName: string) => Promise<string | null>;
@@ -346,9 +343,11 @@ const IslandServiceRow = memo(function IslandServiceRow({
   uptimeText,
   allGroups,
   editingGroup,
+  editingCommand,
   groupPosition,
   groupTotal,
   onServiceAction,
+  onOpenCommandEditor,
   onToggleGroupEditor,
   onAssignGroup,
   onCreateAndAssignGroup,
@@ -393,7 +392,7 @@ const IslandServiceRow = memo(function IslandServiceRow({
     <div
       data-island-service={service.name}
       data-island-status={service.status}
-      className="transition-colors hover:bg-[var(--island-surface-hover)]"
+      className="group/row transition-colors hover:bg-[var(--island-surface-hover)]"
     >
       <div className="flex items-center justify-between gap-2.5 px-3 py-2">
         <div className="min-w-0 flex-1">
@@ -438,6 +437,25 @@ const IslandServiceRow = memo(function IslandServiceRow({
 
         {/* Quick service control actions */}
         <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            data-no-drag="true"
+            data-island-action="edit-command"
+            aria-haspopup="dialog"
+            aria-expanded={editingCommand}
+            aria-label={`编辑 ${service.name} 命令`}
+            title={`查看/编辑 ${service.name} 命令`}
+            onClick={() => onOpenCommandEditor(service.name)}
+            className={cn(
+              "grid h-6 shrink-0 cursor-pointer place-items-center overflow-hidden rounded-full transition-[width,margin,opacity,transform,background-color,color] duration-150 ease-out",
+              editingCommand
+                ? "pointer-events-auto mr-0 w-6 scale-100 bg-white/20 text-white opacity-100"
+                : "pointer-events-none -mr-1 w-0 scale-90 text-white/50 opacity-0 group-hover/row:pointer-events-auto group-hover/row:mr-0 group-hover/row:w-6 group-hover/row:scale-100 group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:mr-0 group-focus-within/row:w-6 group-focus-within/row:scale-100 group-focus-within/row:opacity-100 hover:bg-white/12 hover:text-white focus-visible:pointer-events-auto focus-visible:mr-0 focus-visible:w-6 focus-visible:scale-100 focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-white/40",
+            )}
+          >
+            <Terminal className="size-3 shrink-0" aria-hidden="true" />
+          </button>
+
           {onAssignGroup && onToggleGroupEditor ? (
             <button
               type="button"
@@ -654,9 +672,11 @@ const IslandServiceRow = memo(function IslandServiceRow({
   && prev.uptimeText === next.uptimeText
   && prev.allGroups === next.allGroups
   && prev.editingGroup === next.editingGroup
+  && prev.editingCommand === next.editingCommand
   && prev.groupPosition === next.groupPosition
   && prev.groupTotal === next.groupTotal
   && prev.onServiceAction === next.onServiceAction
+  && prev.onOpenCommandEditor === next.onOpenCommandEditor
   && prev.onToggleGroupEditor === next.onToggleGroupEditor
   && prev.onAssignGroup === next.onAssignGroup
   && prev.onCreateAndAssignGroup === next.onCreateAndAssignGroup
@@ -739,6 +759,7 @@ export function DynamicIsland({
   onGroupAction,
   onMoveService,
   onCreateGroup,
+  onUpdateService,
   onUpdatePreferences,
   onLayoutChange,
   onStartNativeDrag,
@@ -753,6 +774,7 @@ export function DynamicIsland({
   const [confirmingQuit, setConfirmingQuit] = useState(false);
   const [quitting, setQuitting] = useState(false);
   const [editingGroupService, setEditingGroupService] = useState<string | null>(null);
+  const [editingCommandService, setEditingCommandService] = useState<string | null>(null);
   const [scope, setScope] = useState<IslandScope>("active");
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
   const [rotationIndex, setRotationIndex] = useState(0);
@@ -802,8 +824,23 @@ export function DynamicIsland({
     active: boolean;
   } | null>(null);
   const suppressNextClickRef = useRef(false);
+  const savingCommandRef = useRef(false);
 
-  const expanded = hoverPhase === "expanded" || pinned || confirmingQuit || editingGroupService !== null;
+  const editingCommandTarget = useMemo(
+    () => (
+      editingCommandService
+        ? services.find((service) => service.name === editingCommandService) ?? null
+        : null
+    ),
+    [editingCommandService, services],
+  );
+
+  const expanded = hoverPhase === "expanded"
+    || pinned
+    || confirmingQuit
+    || editingGroupService !== null
+    || editingCommandTarget !== null;
+  const interactive = editingCommandTarget !== null || editingGroupService !== null;
   const prehovered = !expanded && hoverPhase === "prehover";
   const showingAlertPeek = !expanded && alertPeek !== null;
   const verticalCollapsed = isVerticalEdge(preferences.edge) && !expanded && !showingAlertPeek;
@@ -850,6 +887,8 @@ export function DynamicIsland({
       setConfirmingQuit(false);
       setQuitting(false);
       setEditingGroupService(null);
+      setEditingCommandService(null);
+      savingCommandRef.current = false;
       setFrozenOrder(null);
       setAlertPeek(null);
     });
@@ -871,8 +910,7 @@ export function DynamicIsland({
     return () => window.clearInterval(interval);
   }, [expanded]);
 
-  const dismissQuitConfirmation = useCallback(() => {
-    setConfirmingQuit(false);
+  const scheduleCollapseIfUnhovered = useCallback(() => {
     if (!hoveredRef.current && !pinned) {
       clearHoverTimer();
       hoverTimerRef.current = window.setTimeout(() => {
@@ -881,6 +919,17 @@ export function DynamicIsland({
       }, ISLAND_COLLAPSE_GRACE_MS);
     }
   }, [clearHoverTimer, pinned]);
+
+  const dismissQuitConfirmation = useCallback(() => {
+    setConfirmingQuit(false);
+    scheduleCollapseIfUnhovered();
+  }, [scheduleCollapseIfUnhovered]);
+
+  const dismissCommandEditor = useCallback(() => {
+    if (savingCommandRef.current) return;
+    setEditingCommandService(null);
+    scheduleCollapseIfUnhovered();
+  }, [scheduleCollapseIfUnhovered]);
 
   // Escape cancels inline editors/confirmations first, otherwise collapses / unpins the expanded island.
   useEffect(() => {
@@ -891,13 +940,21 @@ export function DynamicIsland({
           dismissQuitConfirmation();
           return;
         }
+        if (editingCommandTarget !== null) {
+          if (!savingCommandRef.current) {
+            dismissCommandEditor();
+          }
+          return;
+        }
         if (editingGroupService !== null) {
           setEditingGroupService(null);
+          scheduleCollapseIfUnhovered();
           return;
         }
         setPinned(false);
         setConfirmingQuit(false);
         setEditingGroupService(null);
+        setEditingCommandService(null);
         setAlertPeek(null);
         setHoverPhase("collapsed");
         setFrozenOrder(null);
@@ -905,7 +962,17 @@ export function DynamicIsland({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [alertPeek, confirmingQuit, dismissQuitConfirmation, editingGroupService, expanded, quitting]);
+  }, [
+    alertPeek,
+    confirmingQuit,
+    dismissCommandEditor,
+    dismissQuitConfirmation,
+    editingCommandTarget,
+    editingGroupService,
+    expanded,
+    quitting,
+    scheduleCollapseIfUnhovered,
+  ]);
 
   // Track real-time service state transitions ("状态跟进").
   useEffect(() => {
@@ -1036,22 +1103,32 @@ export function DynamicIsland({
       layoutVerifyTimerRef.current = null;
     }
 
-    const emitLayout = (nextExpanded: boolean, width: number, height: number, force = false) => {
-      const key = `${nextExpanded ? 1 : 0}:${preferences.edge}:${width}x${height}`;
+    const emitLayout = (
+      nextExpanded: boolean,
+      width: number,
+      height: number,
+      nextInteractive = false,
+      force = false,
+    ) => {
+      const key = `${nextExpanded ? 1 : 0}:${nextInteractive ? 1 : 0}:${preferences.edge}:${width}x${height}`;
       if (!force && lastLayoutKeyRef.current === key) return;
       lastLayoutKeyRef.current = key;
-      void onLayoutChange(nextExpanded, width, height);
+      if (nextInteractive) {
+        void onLayoutChange(nextExpanded, width, height, true);
+      } else {
+        void onLayoutChange(nextExpanded, width, height);
+      }
     };
 
     if (expanded) {
       const clipped = viewport.width < EXPANDED_PANEL_WIDTH || viewport.height < 200;
-      emitLayout(true, NATIVE_EXPANDED_WIDTH, NATIVE_EXPANDED_HEIGHT, clipped);
+      emitLayout(true, NATIVE_EXPANDED_WIDTH, NATIVE_EXPANDED_HEIGHT, interactive, clipped);
       // Self-heal if an in-flight native collapse raced and left the OS window smaller than expanded.
       if (clipped) {
         layoutVerifyTimerRef.current = window.setTimeout(() => {
           if (!expandedRef.current) return;
           if (window.innerWidth < EXPANDED_PANEL_WIDTH || window.innerHeight < 200) {
-            emitLayout(true, NATIVE_EXPANDED_WIDTH, NATIVE_EXPANDED_HEIGHT, true);
+            emitLayout(true, NATIVE_EXPANDED_WIDTH, NATIVE_EXPANDED_HEIGHT, interactive, true);
           }
         }, 120);
       }
@@ -1060,7 +1137,7 @@ export function DynamicIsland({
 
     if (showingAlertPeek) {
       const clipped = viewport.width < ALERT_PEEK_WIDTH || viewport.height < ALERT_PEEK_HEIGHT;
-      emitLayout(false, NATIVE_ALERT_WIDTH, NATIVE_ALERT_HEIGHT, clipped);
+      emitLayout(false, NATIVE_ALERT_WIDTH, NATIVE_ALERT_HEIGHT, false, clipped);
       return;
     }
 
@@ -1074,18 +1151,19 @@ export function DynamicIsland({
       : NATIVE_COLLAPSED_H_HEIGHT;
 
     if (!lastLayoutKeyRef.current) {
-      emitLayout(false, collapsedWidth, collapsedHeight);
+      emitLayout(false, collapsedWidth, collapsedHeight, false);
       return;
     }
 
     // Tighten the OS window only after the critically damped morph fully settles.
     layoutTimerRef.current = window.setTimeout(() => {
       if (expandedRef.current) return;
-      emitLayout(false, collapsedWidth, collapsedHeight);
+      emitLayout(false, collapsedWidth, collapsedHeight, false);
     }, reducedMotion ? 0 : 340);
   }, [
     active,
     expanded,
+    interactive,
     onLayoutChange,
     preferences.edge,
     reducedMotion,
@@ -1185,7 +1263,7 @@ export function DynamicIsland({
     hoveredRef.current = false;
     clearHoverTimer();
     setFrozenOrder(null);
-    if (pinned || confirmingQuit || editingGroupService !== null) return;
+    if (pinned || confirmingQuit || editingGroupService !== null || editingCommandTarget !== null) return;
 
     if (hoverPhase === "prehover") {
       setHoverPhase((current) => nextHoverPhase(current, "leave"));
@@ -1198,7 +1276,7 @@ export function DynamicIsland({
         setHoverPhase((current) => nextHoverPhase(current, "collapse_delay"));
       }, ISLAND_COLLAPSE_GRACE_MS);
     }
-  }, [clearHoverTimer, confirmingQuit, editingGroupService, hoverPhase, pinned]);
+  }, [clearHoverTimer, confirmingQuit, editingCommandTarget, editingGroupService, hoverPhase, pinned]);
 
   const handleCollapsedClick = useCallback(() => {
     if (suppressNextClickRef.current) {
@@ -1321,8 +1399,40 @@ export function DynamicIsland({
   }, [onQuitApp, quitting]);
 
   const handleToggleGroupEditor = useCallback((serviceName: string) => {
+    setEditingCommandService(null);
     setEditingGroupService((current) => (current === serviceName ? null : serviceName));
   }, []);
+
+  const handleOpenCommandEditor = useCallback((serviceName: string) => {
+    setEditingGroupService(null);
+    setConfirmingQuit(false);
+    setEditingCommandService((current) => (current === serviceName ? null : serviceName));
+  }, []);
+
+  const handleCommandSavingChange = useCallback((saving: boolean) => {
+    savingCommandRef.current = saving;
+  }, []);
+
+  const handleSaveCommand = useCallback(async (
+    command: string,
+    options: { restart: boolean },
+  ) => {
+    if (!editingCommandTarget || !onUpdateService) return;
+    await onUpdateService(editingCommandTarget.name, {
+      group: editingCommandTarget.group,
+      command,
+      cwd: editingCommandTarget.cwd,
+      env: editingCommandTarget.env,
+      auto_start: editingCommandTarget.autoStart,
+      stop_timeout: editingCommandTarget.stopTimeout,
+    });
+    savingCommandRef.current = false;
+    setEditingCommandService(null);
+    if (options.restart) {
+      void onServiceAction(editingCommandTarget.name, "restart");
+    }
+    scheduleCollapseIfUnhovered();
+  }, [editingCommandTarget, onServiceAction, onUpdateService, scheduleCollapseIfUnhovered]);
 
   const handleAssignGroup = useCallback(async (
     serviceName: string,
@@ -1419,7 +1529,10 @@ export function DynamicIsland({
 
   const targetExpandedHeight = Math.min(
     maxExpandedHeight,
-    Math.max(180, expandedNaturalHeight ?? estimatedExpandedHeight),
+    Math.max(
+      editingCommandTarget ? COMMAND_POPOVER_MIN_HEIGHT : 180,
+      expandedNaturalHeight ?? estimatedExpandedHeight,
+    ),
   );
 
   // Overlay viewport docking coordinates (used in browser fallback or web preview).
@@ -2147,9 +2260,11 @@ export function DynamicIsland({
                               uptimeText={uptime !== null ? formatDuration(uptime) : null}
                               allGroups={allGroups}
                               editingGroup={editingGroupService === service.name}
+                              editingCommand={editingCommandTarget?.name === service.name}
                               groupPosition={pos.index}
                               groupTotal={pos.total}
                               onServiceAction={onServiceAction}
+                              onOpenCommandEditor={handleOpenCommandEditor}
                               onToggleGroupEditor={onMoveService ? handleToggleGroupEditor : undefined}
                               onAssignGroup={onMoveService ? handleAssignGroup : undefined}
                               onCreateAndAssignGroup={onCreateGroup && onMoveService ? handleCreateAndAssignGroup : undefined}
@@ -2183,6 +2298,18 @@ export function DynamicIsland({
               <div className="shrink-0 border-t border-white/[0.08] px-3.5 py-1.5 text-[10px] text-[var(--island-amber)]">
                 {socketStatus === "pending" ? "正在连接实时状态流…" : "实时连接已断开，正在重连…"}
               </div>
+            ) : null}
+
+            {editingCommandTarget ? (
+              <IslandCommandPopover
+                key={editingCommandTarget.name}
+                service={editingCommandTarget}
+                busy={busyServices.has(editingCommandTarget.name)}
+                canEdit={Boolean(onUpdateService)}
+                onClose={dismissCommandEditor}
+                onSavingChange={handleCommandSavingChange}
+                onSave={handleSaveCommand}
+              />
             ) : null}
           </motion.div>
         ) : null}

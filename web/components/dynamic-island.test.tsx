@@ -54,6 +54,7 @@ function renderIsland(overrides: Partial<DynamicIslandProps> = {}) {
     onGroupAction: vi.fn(),
     onMoveService: vi.fn(),
     onCreateGroup: vi.fn().mockResolvedValue(undefined),
+    onUpdateService: vi.fn().mockResolvedValue(undefined),
     onUpdatePreferences: vi.fn(),
     onLayoutChange: vi.fn(),
     onStartNativeDrag: vi.fn(),
@@ -355,5 +356,151 @@ describe("DynamicIsland", () => {
       Object.defineProperty(window, "innerWidth", { configurable: true, value: originalWidth });
       Object.defineProperty(window, "innerHeight", { configurable: true, value: originalHeight });
     }
+  });
+
+  it("reveals hover edit-command action and opens a quick command pop-up to view, edit, and save", async () => {
+    const onUpdateService = vi.fn().mockResolvedValue(undefined);
+    const { props } = renderIsland({
+      services: [
+        makeService("api-gateway", {
+          group: "后端服务",
+          command: "uv run uvicorn app:main --port 8000",
+          cwd: "/workspace/api",
+          env: { APP_ENV: "dev" },
+          autoStart: true,
+          stopTimeout: 12,
+          status: "RUNNING",
+          pid: 8001,
+        }),
+        makeService("auth-worker", {
+          group: "后端服务",
+          command: "python worker.py",
+          cwd: "/workspace/worker",
+          status: "STOPPED",
+          pid: null,
+        }),
+      ],
+      onUpdateService,
+    });
+
+    const shell = screen.getByRole("region", { name: "Service Console 灵动岛" });
+    fireEvent.click(screen.getByRole("button", { name: /展开灵动岛/ }));
+
+    // Edit command button uses group-hover/row reveal styling so it appears on task hover.
+    const editBtn = screen.getByRole("button", { name: "编辑 api-gateway 命令" });
+    expect(editBtn.className).toContain("group-hover/row:opacity-100");
+
+    // Clicking opens the quick command pop-up dialog with current command and cwd.
+    fireEvent.click(editBtn);
+    const dialog = screen.getByRole("dialog", { name: "api-gateway" });
+    expect(dialog).toBeTruthy();
+    expect(screen.getByText("/workspace/api")).toBeTruthy();
+
+    const textarea = screen.getByLabelText("api-gateway 启动命令") as HTMLTextAreaElement;
+    expect(textarea.value).toBe("uv run uvicorn app:main --port 8000");
+
+    // Pointer leaving the Island must NOT collapse while the command pop-up is open.
+    fireEvent.pointerLeave(shell);
+    expect(shell.getAttribute("data-island-phase")).toBe("expanded");
+
+    // Save is disabled until the command is modified.
+    const saveButton = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
+    const saveRestartButton = screen.getByRole("button", { name: "保存并重启" }) as HTMLButtonElement;
+    expect(saveButton.disabled).toBe(true);
+    expect(saveRestartButton.disabled).toBe(true);
+
+    // Clearing the command shows inline validation error and keeps save disabled.
+    fireEvent.change(textarea, { target: { value: "   " } });
+    expect(screen.getByRole("alert").textContent).toContain("启动命令不能为空");
+    expect(saveButton.disabled).toBe(true);
+
+    // Revert restores the original command.
+    fireEvent.click(screen.getByRole("button", { name: "还原命令修改" }));
+    expect(textarea.value).toBe("uv run uvicorn app:main --port 8000");
+
+    // Edit and save preserves all other service fields without auto-restarting.
+    fireEvent.change(textarea, { target: { value: "  uv run uvicorn app:main --port 9000  " } });
+    expect(saveButton.disabled).toBe(false);
+    fireEvent.click(saveButton);
+
+    await waitFor(() => {
+      expect(onUpdateService).toHaveBeenCalledWith("api-gateway", {
+        group: "后端服务",
+        command: "uv run uvicorn app:main --port 9000",
+        cwd: "/workspace/api",
+        env: { APP_ENV: "dev" },
+        auto_start: true,
+        stop_timeout: 12,
+      });
+    });
+    expect(props.onServiceAction).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("supports save-and-restart, error reporting, keyboard shortcuts, and desktop interactive layout focus", async () => {
+    const onLayoutChange = vi.fn();
+    const onUpdateService = vi.fn()
+      .mockRejectedValueOnce(new Error("保存配置失败"))
+      .mockResolvedValue(undefined);
+    const { props } = renderIsland({
+      surface: "window",
+      desktopSupported: true,
+      active: true,
+      onLayoutChange,
+      onUpdateService,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /展开灵动岛/ }));
+    onLayoutChange.mockClear();
+
+    // Opening command pop-up requests interactive desktop window focus.
+    fireEvent.click(screen.getByRole("button", { name: "编辑 api-gateway 命令" }));
+    expect(onLayoutChange).toHaveBeenCalledWith(true, 488, 564, true);
+
+    const textarea = screen.getByLabelText("api-gateway 启动命令") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "node api-gateway.js --debug" } });
+
+    // Failed save keeps pop-up open and displays error message.
+    fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("保存配置失败"));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    // Save and restart persists updated command then triggers restart and restores non-interactive layout.
+    onLayoutChange.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "保存并重启" }));
+    await waitFor(() => {
+      expect(onUpdateService).toHaveBeenLastCalledWith("api-gateway", expect.objectContaining({
+        command: "node api-gateway.js --debug",
+      }));
+      expect(props.onServiceAction).toHaveBeenCalledWith("api-gateway", "restart");
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(onLayoutChange).toHaveBeenCalledWith(true, 488, 564);
+
+    // Escape closes only the command pop-up without collapsing the expanded Island.
+    fireEvent.click(screen.getByRole("button", { name: "编辑 web-app 命令" }));
+    expect(screen.getByRole("dialog", { name: "web-app" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("region", { name: "Service Console 灵动岛" }).getAttribute("data-island-phase")).toBe("expanded");
+
+    // Stopped service shows Save without Save-and-Restart, supports copy, and closes on backdrop click.
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    fireEvent.click(screen.getByRole("tab", { name: /全部 4/ }));
+    fireEvent.click(screen.getByRole("button", { name: "编辑 auth-worker 命令" }));
+    expect(screen.getByRole("dialog", { name: "auth-worker" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "保存并重启" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "复制 auth-worker 命令" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("node auth-worker.js"));
+
+    const backdrop = document.querySelector("[data-island-command-backdrop='auth-worker']") as HTMLElement;
+    expect(backdrop).toBeTruthy();
+    fireEvent.click(backdrop);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

@@ -106,6 +106,22 @@ export function isVerticalEdge(edge: IslandEdge): boolean {
   return edge === "left" || edge === "right";
 }
 
+export function statusDotColor(status: ServiceStatus): string {
+  switch (status) {
+    case "RUNNING":
+      return "var(--island-emerald)";
+    case "STARTING":
+    case "STOPPING":
+      return "var(--island-amber)";
+    case "FAILED":
+      return "var(--island-crimson)";
+    case "EXITED":
+      return "#A78BFA";
+    default:
+      return "rgba(245, 247, 250, 0.35)";
+  }
+}
+
 export function groupAccentColor(group: string | null): string {
   if (!group) return "#94A3B8";
   let hash = 0;

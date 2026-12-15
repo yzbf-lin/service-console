@@ -82,7 +82,12 @@ export function useIsland({ api, enabled = true, onError }: UseIslandOptions) {
     }
   }, [api, onError]);
 
-  const syncLayout = useCallback((nextExpanded: boolean, width: number, height: number) => {
+  const syncLayout = useCallback((
+    nextExpanded: boolean,
+    width: number,
+    height: number,
+    interactive?: boolean,
+  ) => {
     useIslandStore.getState().setExpandedLocal(nextExpanded);
     if (!useIslandStore.getState().desktopSupported) return Promise.resolve(null);
     // Serialize layout RPCs strictly FIFO so a delayed collapse can never overtake a newer expand.
@@ -90,7 +95,7 @@ export function useIsland({ api, enabled = true, onError }: UseIslandOptions) {
       .catch(() => null)
       .then(async () => {
         try {
-          const snapshot = await api.setIslandLayout(nextExpanded, width, height);
+          const snapshot = await api.setIslandLayout(nextExpanded, width, height, interactive);
           useIslandStore.getState().applySnapshot(snapshot);
           return snapshot;
         } catch {

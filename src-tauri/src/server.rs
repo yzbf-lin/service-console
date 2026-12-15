@@ -109,6 +109,8 @@ struct IslandLayoutRequest {
     expanded: bool,
     width: f64,
     height: f64,
+    #[serde(default)]
+    interactive: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -740,7 +742,10 @@ async fn set_island_layout(
     Json(body): Json<IslandLayoutRequest>,
 ) -> AppResult<Json<Value>> {
     Ok(Json(json!({
-        "island": state.island.set_layout(body.expanded, body.width, body.height).await?
+        "island": state
+            .island
+            .set_layout(body.expanded, body.width, body.height, body.interactive)
+            .await?
     })))
 }
 

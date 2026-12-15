@@ -6,7 +6,12 @@ import { MotionConfig } from "motion/react";
 import { DynamicIsland } from "@/components/dynamic-island";
 import { useIsland } from "@/hooks/use-island";
 import { useServices } from "@/hooks/use-services";
-import type { ServiceGroupAction, ServiceLifecycleAction, ViewId } from "@/lib/types";
+import type {
+  ServiceGroupAction,
+  ServiceLifecycleAction,
+  ServiceUpdateInput,
+  ViewId,
+} from "@/lib/types";
 
 export default function IslandPage() {
   const [token] = useState(() => (
@@ -28,7 +33,7 @@ export default function IslandPage() {
     pollIntervalMs: 20_000,
     onError: ignoreError,
   });
-  const { runAction, runGroupAction, assignGroup, createGroup } = serviceState;
+  const { runAction, runGroupAction, assignGroup, createGroup, updateService } = serviceState;
   const island = useIsland({ api: serviceState.api, enabled: true });
   const {
     syncLayout,
@@ -76,8 +81,14 @@ export default function IslandPage() {
     await createGroup(name);
   }, [createGroup]);
 
+  const handleUpdateService = useCallback(async (name: string, input: ServiceUpdateInput) => {
+    await updateService(name, input);
+  }, [updateService]);
+
   const handleLayoutChange = useCallback(
-    (expanded: boolean, width: number, height: number) => syncLayout(expanded, width, height),
+    (expanded: boolean, width: number, height: number, interactive?: boolean) => (
+      syncLayout(expanded, width, height, interactive)
+    ),
     [syncLayout],
   );
 
@@ -116,6 +127,7 @@ export default function IslandPage() {
         onGroupAction={handleGroupAction}
         onMoveService={handleMoveService}
         onCreateGroup={handleCreateGroup}
+        onUpdateService={handleUpdateService}
         onUpdatePreferences={updatePreferences}
         onLayoutChange={handleLayoutChange}
         onStartNativeDrag={handleStartNativeDrag}

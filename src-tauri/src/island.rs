@@ -296,6 +296,7 @@ pub enum IslandCommand {
         expanded: bool,
         width: f64,
         height: f64,
+        interactive: bool,
     },
     StartDrag,
     OpenSettings {
@@ -448,6 +449,7 @@ impl IslandHub {
         expanded: bool,
         width: f64,
         height: f64,
+        interactive: bool,
     ) -> AppResult<IslandSnapshot> {
         if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
             return Err(AppError::bad_request(
@@ -463,6 +465,7 @@ impl IslandHub {
             expanded,
             width,
             height,
+            interactive,
         })
         .await;
         // Layout updates are local window geometry syncs; do not echo back over WebSocket.
@@ -533,6 +536,7 @@ impl IslandHub {
 struct IslandWindowTracker {
     programmatic_move: Arc<AtomicBool>,
     dragging: Arc<AtomicBool>,
+    interactive: Arc<AtomicBool>,
     move_generation: Arc<AtomicU64>,
     logical_size: Arc<Mutex<(f64, f64)>>,
 }
@@ -542,6 +546,7 @@ impl IslandWindowTracker {
         Self {
             programmatic_move: Arc::new(AtomicBool::new(false)),
             dragging: Arc::new(AtomicBool::new(false)),
+            interactive: Arc::new(AtomicBool::new(false)),
             move_generation: Arc::new(AtomicU64::new(0)),
             logical_size: Arc::new(Mutex::new(default_collapsed_logical_size(edge))),
         }
@@ -685,7 +690,12 @@ pub fn spawn_desktop_island_controller(
                         }
                     } else {
                         hub.set_desktop_island_visible(false);
+                        tracker.interactive.store(false, Ordering::SeqCst);
                         if let Some(island) = handle.get_webview_window(ISLAND_WINDOW_LABEL) {
+                            let reset_window = island.clone();
+                            let _ = handle.run_on_main_thread(move || {
+                                set_island_window_interactive(&reset_window, false);
+                            });
                             hide_island_window(&island);
                         }
                     }
@@ -731,6 +741,7 @@ pub fn spawn_desktop_island_controller(
                     expanded: _,
                     width,
                     height,
+                    interactive,
                 } => {
                     let snapshot = hub.snapshot().await;
                     if snapshot.active
@@ -746,6 +757,14 @@ pub fn spawn_desktop_island_controller(
                             height,
                             false,
                         );
+                        let previous_interactive =
+                            tracker.interactive.swap(interactive, Ordering::SeqCst);
+                        if previous_interactive != interactive {
+                            let focus_window = island.clone();
+                            let _ = handle.run_on_main_thread(move || {
+                                set_island_window_interactive(&focus_window, interactive);
+                            });
+                        }
                     }
                 }
                 IslandCommand::StartDrag => {
@@ -953,6 +972,53 @@ fn configure_native_overlay_window(window: &WebviewWindow) {
 #[cfg(not(windows))]
 fn configure_native_overlay_window(window: &WebviewWindow) {
     let _ = window.set_always_on_top(true);
+}
+
+#[cfg(windows)]
+fn set_island_window_interactive(window: &WebviewWindow, interactive: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOOWNERZORDER, SWP_NOSIZE, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    };
+
+    if let Ok(hwnd) = window.hwnd() {
+        let hwnd = hwnd.0;
+        unsafe {
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let base_style = ex_style | (WS_EX_TOPMOST as isize) | (WS_EX_TOOLWINDOW as isize);
+            let next_style = if interactive {
+                base_style & !(WS_EX_NOACTIVATE as isize)
+            } else {
+                base_style | (WS_EX_NOACTIVATE as isize)
+            };
+            if next_style != ex_style {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_style);
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+                );
+            }
+            if interactive {
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+    }
+    if interactive {
+        let _ = window.set_focus();
+    }
+}
+
+#[cfg(not(windows))]
+fn set_island_window_interactive(window: &WebviewWindow, interactive: bool) {
+    if interactive {
+        let _ = window.set_focus();
+    }
 }
 
 #[cfg(windows)]
@@ -1234,6 +1300,8 @@ async fn ensure_island_window(
             }
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
+                event_tracker.interactive.store(false, Ordering::SeqCst);
+                set_island_window_interactive(&event_window, false);
                 hide_island_window(&event_window);
                 let close_hub = Arc::clone(&event_hub);
                 tauri::async_runtime::spawn(async move {
@@ -1404,5 +1472,34 @@ mod tests {
             Some(IslandCommand::SetJenkinsEnabled(false))
         ));
         assert!(hub.open_jenkins().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn set_layout_forwards_interactive_focus_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = UiPreferencesStore::new(dir.path());
+        let hub = IslandHub::new(store);
+        let mut rx = hub.attach_desktop().await;
+
+        hub.set_layout(true, 488.0, 564.0, true).await.unwrap();
+        assert!(matches!(
+            rx.recv().await,
+            Some(IslandCommand::SetLayout {
+                expanded: true,
+                width,
+                height,
+                interactive: true,
+            }) if (width - 488.0).abs() < f64::EPSILON && (height - 564.0).abs() < f64::EPSILON
+        ));
+
+        hub.set_layout(true, 488.0, 564.0, false).await.unwrap();
+        assert!(matches!(
+            rx.recv().await,
+            Some(IslandCommand::SetLayout {
+                expanded: true,
+                interactive: false,
+                ..
+            })
+        ));
     }
 }
