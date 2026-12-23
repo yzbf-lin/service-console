@@ -810,10 +810,28 @@ fn signal_marked_processes(lease: &ProcessLease, signal: i32) -> Result<(), Stri
 }
 
 #[cfg(windows)]
+fn pid_was_reused(lease: &ProcessLease, current_start: u64) -> bool {
+    if current_start == 0 {
+        return false;
+    }
+    if let Some(expected) = lease.start_time {
+        return expected != 0 && expected != current_start;
+    }
+    // Legacy Python timestamps use the same tolerance as owner_is_live.
+    lease
+        .create_time
+        .is_some_and(|expected| expected > 0.0 && (current_start as f64 - expected).abs() > 2.0)
+}
+
+#[cfg(windows)]
 fn terminate_marked_windows_processes(lease: &ProcessLease) -> Result<(), String> {
     use sysinfo::Signal;
-    let mut system = System::new_all();
-    system.refresh_all();
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        sysinfo::ProcessRefreshKind::nothing().with_environ(sysinfo::UpdateKind::Always),
+    );
     let mut matched = false;
     for process in system.processes().values() {
         if has_marker(process, &lease.registration_id) {
@@ -826,7 +844,11 @@ fn terminate_marked_windows_processes(lease: &ProcessLease) -> Result<(), String
             }
         }
     }
-    if !matched && system.process(Pid::from_u32(lease.pid)).is_some() {
+    // Marked descendants may outlive the original process, even after PID reuse.
+    if !matched
+        && let Some(process) = system.process(Pid::from_u32(lease.pid))
+        && !pid_was_reused(lease, process.start_time())
+    {
         return Err("managed Windows process could not be authenticated".into());
     }
     Ok(())
